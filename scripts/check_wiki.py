@@ -1,0 +1,431 @@
+#!/usr/bin/env python3
+"""Repeatable checker for the LongTable Chinese GitHub Wiki.
+
+Validates CLI commands against the registry, internal links and heading anchors,
+GitHub blob/main source links and line ranges, private-info leaks, optional
+sandbox execution, and negative self-tests. No content hashes are used.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from collections import deque
+from pathlib import Path
+
+BLOB_PREFIX = "https://github.com/phantex94/longtable/blob/main/"
+SKIP_ORPHAN = {"Home.md", "_Sidebar.md", "_Footer.md", "Longtable.md"}
+CMD_RE = re.compile(r"python3? (?:-m quant_engine(?:\.[\w.]+)?|[\w./-]+\.py)(?:[^`|#\n(]*)")
+LINK_RE = re.compile(r"(?<!!)\[[^\]]+\]\(([^)\s]+)\)")
+HEADING_RE = re.compile(r"^#{1,6}\s+(.*?)\s*#*\s*$")
+FENCE_RE = re.compile(r"^(```|~~~)")
+BLOB_RE = re.compile(r"https://github\.com/phantex94/longtable/blob/main/([^#)\s]+)(?:#L(\d+)(?:-L(\d+))?)?")
+PATH_REF_RE = re.compile(
+    r"`((?:configs|config|quant_engine|alphas|docs|tests|mock|reference|acceptance)/[A-Za-z0-9_./-]+)`"
+)
+PLACEHOLDERS = {
+    "<profile>": "tiny",
+    "tiny|dev": "tiny",
+    "core|barra|ridge|access": "ridge",
+    "core\\|barra\\|ridge\\|access": "ridge",
+    "core|barra|ridge": "ridge",
+    "residualize|dump": "residualize",
+    "fit|infer|run": "fit",
+    "full|incremental|sharded": "full",
+    "<date>": "2020-01-10",
+    "YYYY-MM-DD": "2020-01-10",
+}
+QUESTION_HEADING_RE = re.compile(r"(?:[?？]|^(?:\d+[.、]\s*)?(?:如何|为什么|怎么|何时|什么|哪些))")
+PRIVATE_PATTERNS = (
+    ("local_path", re.compile(r"(?:/Users/|/home/|/var/folders/|C:\\\\|~?/\.herdr)")),
+    ("internal_id", re.compile(r"\b(?:LTQE-\d+|work-\d+|work/\d+)\b")),
+    ("commit_hash_in_blob", re.compile(r"github\.com/phantex94/longtable/blob/[0-9a-f]{7,40}/")),
+    ("secret_token", re.compile(r"\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16})\b")),
+    ("hex_digest", re.compile(r"\b[0-9a-f]{40,64}\b")),
+)
+
+
+def _strip_fences(text: str) -> str:
+    out, in_fence = [], False
+    for line in text.splitlines():
+        if FENCE_RE.match(line.strip()):
+            in_fence = not in_fence
+            continue
+        if not in_fence:
+            out.append(line)
+    return "\n".join(out)
+
+
+def _github_slug(heading: str) -> str:
+    cleaned = re.sub(r"`([^`]*)`", r"\1", heading)
+    cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", cleaned)
+    cleaned = cleaned.strip().lower()
+    cleaned = re.sub(r"[^\w\s-]", "", cleaned, flags=re.UNICODE)
+    cleaned = re.sub(r"\s+", "-", cleaned)
+    return cleaned.strip("-")
+
+
+def _heading_anchors(md_text: str) -> set[str]:
+    anchors: set[str] = set()
+    counts: dict[str, int] = {}
+    for line in _strip_fences(md_text).splitlines():
+        m = HEADING_RE.match(line)
+        if not m:
+            continue
+        base = _github_slug(m.group(1))
+        if not base:
+            continue
+        idx = counts.get(base, 0)
+        counts[base] = idx + 1
+        anchors.add(base if idx == 0 else f"{base}-{idx}")
+    return anchors
+
+
+def _wiki_pages(wiki_dir: Path) -> dict[str, Path]:
+    return {p.stem: p for p in sorted(wiki_dir.glob("*.md"))}
+
+
+def _run_py(python: str, args: list[str], cwd: Path) -> subprocess.CompletedProcess:
+    return subprocess.run([python, *args], cwd=cwd, capture_output=True, text=True)
+
+
+def check_links_and_reachability(wiki_dir: Path, pages: dict[str, Path]) -> list[str]:
+    errors: list[str] = []
+    anchors_by_page = {name: _heading_anchors(p.read_text(encoding="utf-8")) for name, p in pages.items()}
+    graph: dict[str, set[str]] = {name: set() for name in pages}
+
+    for name, path in pages.items():
+        if path.name == "Longtable.md":
+            continue
+        body = re.sub(r"`[^`]*`", "", _strip_fences(path.read_text(encoding="utf-8")))
+        for target in LINK_RE.findall(body):
+            if target.startswith(("http://", "https://", "mailto:")):
+                continue
+            if target.startswith("#"):
+                anchor = target[1:]
+                if anchor not in anchors_by_page[name]:
+                    errors.append(f"broken_anchor: {path.name} -> #{anchor}")
+                continue
+            page_part, _, anchor = target.partition("#")
+            page_slug = page_part.removesuffix(".md")
+            if page_slug not in pages:
+                errors.append(f"broken_link: {path.name} -> {target}")
+                continue
+            graph[name].add(page_slug)
+            if anchor and anchor not in anchors_by_page[page_slug]:
+                errors.append(f"broken_anchor: {path.name} -> {page_slug}#{anchor}")
+
+    if "Home" in pages:
+        seen = {"Home"}
+        q = deque(["Home"])
+        while q:
+            cur = q.popleft()
+            for nxt in graph.get(cur, ()):
+                if nxt not in seen:
+                    seen.add(nxt)
+                    q.append(nxt)
+        for name, path in pages.items():
+            if path.name not in SKIP_ORPHAN and name not in seen:
+                errors.append(f"orphan_page: {path.name} unreachable from Home.md")
+    return errors
+
+
+def check_source_links(wiki_dir: Path, pages: dict[str, Path], repo_dir: Path) -> list[str]:
+    errors: list[str] = []
+    for name, path in pages.items():
+        if path.name == "Longtable.md":
+            continue
+        text = path.read_text(encoding="utf-8")
+        for rel, l1, l2 in BLOB_RE.findall(text):
+            target = repo_dir / rel
+            if not target.exists():
+                errors.append(f"broken_source_link: {path.name} -> {BLOB_PREFIX}{rel}")
+                continue
+            if l1 and target.is_file():
+                total = len(target.read_text(encoding="utf-8", errors="ignore").splitlines())
+                end_line = int(l2 or l1)
+                if int(l1) < 1 or end_line > total or int(l1) > end_line:
+                    errors.append(f"bad_source_line: {path.name} -> {rel}#L{l1}" + (f"-L{l2}" if l2 else "") + f" (file has {total} lines)")
+        for ref in PATH_REF_RE.findall(_strip_fences(text)):
+            cleaned = ref.rstrip(".,;:)")
+            if any(ch in cleaned for ch in "*<>|{}?"):
+                continue
+            if not (repo_dir / cleaned).exists():
+                errors.append(f"missing_repo_path: {path.name} -> {cleaned}")
+    return errors
+
+
+def check_privacy(pages: dict[str, Path], extra_files: list[Path]) -> list[str]:
+    errors: list[str] = []
+    for path in [*pages.values(), *extra_files]:
+        if not path.is_file() or path.name == "Longtable.md":
+            continue
+        text = path.read_text(encoding="utf-8")
+        for kind, pat in PRIVATE_PATTERNS:
+            for m in pat.finditer(text):
+                errors.append(f"privacy_{kind}: {path.name} -> {m.group(0)[:60]}")
+    return errors
+
+
+def _extract_commands(pages: dict[str, Path]) -> list[tuple[str, str]]:
+    found = set()
+    for path in pages.values():
+        if path.name == "Longtable.md":
+            continue
+        raw_lines = path.read_text(encoding="utf-8").splitlines()
+        joined: list[str] = []
+        buf = ""
+        for line in raw_lines:
+            stripped = line.rstrip()
+            if stripped.endswith("\\") and not stripped.endswith("\\\\"):
+                buf = (buf + " " + stripped[:-1].strip()).strip()
+                continue
+            if buf:
+                joined.append((buf + " " + stripped.strip()).strip())
+                buf = ""
+            else:
+                joined.append(line)
+        if buf:
+            joined.append(buf)
+        for line in joined:
+            sub = line
+            for k, v in PLACEHOLDERS.items():
+                sub = sub.replace(k, v)
+            for m in CMD_RE.finditer(sub):
+                cmd = re.sub(r"\s*\[[^\]]*\]", "", m.group(0)).strip().rstrip(".,;:)")
+                if "<" in cmd:
+                    continue
+                parts = shlex.split(cmd)
+                min_parts = 4 if parts[:2] == ["python", "-m"] and len(parts) > 2 and parts[2] == "quant_engine" else 2
+                if parts[-1] == "...":
+                    continue
+                if len(parts) >= min_parts:
+                    found.add((path.name, cmd))
+    return sorted(found)
+
+
+def check_cli_and_registry(pages: dict[str, Path], repo_dir: Path, python: str) -> list[str]:
+    errors: list[str] = []
+    g_cmd = _run_py(python, ["-m", "quant_engine", "guide", "commands"], repo_dir)
+    if g_cmd.returncode != 0:
+        return [f"guide_commands_failed: {g_cmd.stderr.strip()[:200]}"]
+    cmd_data = json.loads(g_cmd.stdout)
+    g_cfg = _run_py(python, ["-m", "quant_engine", "guide", "configs"], repo_dir)
+    if g_cfg.returncode != 0:
+        return [f"guide_configs_failed: {g_cfg.stderr.strip()[:200]}"]
+    cfg_data = json.loads(g_cfg.stdout)
+
+    ref_path = pages.get("CLI-and-API-Reference")
+    if ref_path is not None:
+        ref_text = ref_path.read_text(encoding="utf-8")
+        for row in cmd_data["commands"]:
+            name = row["command"]
+            actions = row["actions"]
+            if actions:
+                for act in actions:
+                    if f"{name} {act}" not in ref_text and f"`{act}`" not in ref_text:
+                        errors.append(f"registry_missing: CLI-and-API-Reference.md missing `{name} {act}`")
+            elif f"`{name}`" not in ref_text:
+                errors.append(f"registry_missing: CLI-and-API-Reference.md missing `{name}`")
+        for cfgs in cfg_data["by_command"].values():
+            for rel in cfgs:
+                if rel not in ref_text:
+                    errors.append(f"config_missing: CLI-and-API-Reference.md missing `{rel}`")
+
+    for where, cmd in _extract_commands(pages):
+        argv = shlex.split(cmd)[1:]
+        if argv[:2] == ["-m", "quant_engine"]:
+            sub = argv[2:]
+            dry = sub if "--dry-run" in sub else [*sub, "--dry-run"]
+            if sub and sub[0] == "guide":
+                dry = sub
+            res = _run_py(python, ["-m", "quant_engine", *dry], repo_dir)
+            if res.returncode != 0:
+                errors.append(f"invalid_cli: {where} -> {cmd} ({res.stderr.strip()[:160]})")
+        elif argv[:2] == ["-m", "quant_engine.acceptance"]:
+            res = _run_py(python, [*argv, "--help"], repo_dir)
+            if res.returncode != 0:
+                errors.append(f"invalid_module_cli: {where} -> {cmd}")
+        elif argv[0] == "-m":
+            mod = argv[1]
+            res = _run_py(python, ["-c", f"import importlib.util, sys; sys.exit(0 if importlib.util.find_spec({mod!r}) else 1)"], repo_dir)
+            if res.returncode != 0:
+                errors.append(f"missing_module: {where} -> {mod}")
+        elif argv[0].endswith(".py"):
+            if not (repo_dir / argv[0]).is_file():
+                errors.append(f"missing_script: {where} -> {argv[0]}")
+    return errors
+
+
+def check_urls(pages: dict[str, Path]) -> list[str]:
+    import urllib.request
+
+    errors: list[str] = []
+    urls = set()
+    for path in pages.values():
+        if path.name == "Longtable.md":
+            continue
+        for rel, _, _ in BLOB_RE.findall(path.read_text(encoding="utf-8")):
+            urls.add(BLOB_PREFIX + rel)
+    for url in sorted(urls):
+        req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "longtable-wiki-check"})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                if resp.status >= 400:
+                    errors.append(f"url_status_{resp.status}: {url}")
+        except Exception as exc:
+            errors.append(f"url_failed: {url} ({exc})")
+    return errors
+
+
+def check_exec_tiny(sandbox_repo: Path, python: str) -> list[str]:
+    errors: list[str] = []
+    cmds = [
+        ["-m", "quant_engine", "guide", "commands"],
+        ["-m", "quant_engine", "guide", "configs"],
+        ["-m", "quant_engine", "guide", "layers"],
+        ["-m", "quant_engine", "guide", "sizing", "--ram-gb", "32"],
+        ["-m", "quant_engine", "pipeline", "-c", "configs/pipeline/tiny.yaml", "--dry-run"],
+        ["-m", "quant_engine", "pipeline", "-c", "configs/pipeline/tiny.yaml"],
+        ["-m", "quant_engine", "daily", "-c", "configs/pipeline/tiny.yaml", "--date", "2020-01-10"],
+        ["-m", "quant_engine", "backfill", "-c", "configs/pipeline/tiny.yaml", "--start", "2020-01-02", "--end", "2020-01-09"],
+        ["-m", "quant_engine", "alpha", "check", "-c", "configs/alpha/check_tiny.yaml"],
+    ]
+    for argv in cmds:
+        res = _run_py(python, argv, sandbox_repo)
+        if res.returncode != 0:
+            errors.append(f"exec_failed: python {' '.join(argv)} ({res.stderr.strip()[:160]})")
+
+    py_check = (
+        "import json; from pathlib import Path; "
+        "from quant_engine.access import xs_demean; "
+        "from quant_engine.api import open_context, project_panel; "
+        "from quant_engine.eval.alpha_check import load_config; "
+        "cfg = load_config('configs/alpha/check_tiny.yaml'); "
+        "ctx = open_context(cfg, cfg.alpha, cfg.start); "
+        "close = ctx.read('mkt/ohlcv.close', lookback=20); "
+        "pe = ctx.read('mkt/valuation.pe', lookback=20); "
+        "prices, _ = ctx.align(close, pe, coverage='intersection'); "
+        "assert xs_demean(prices).values.ndim == 3; ctx.close(); "
+        "report = json.loads((cfg.work_dir / 'alpha_check.json').read_text()); "
+        "days = [r['day'] for r in report['pit']]; "
+        "p = project_panel(Path(report['store']) / 'full', cfg.alpha.meta.name, days, [5, 1, 9999], "
+        "fields=['sig_03', 'sig_00'], include_masks=True); "
+        "assert p.values.shape == (5, 3, 2); "
+        "assert not p.present[:, 2].any(); "
+        "assert p.absent[:, 2, 0].all()"
+    )
+    res = _run_py(python, ["-c", py_check], sandbox_repo)
+    if res.returncode != 0:
+        errors.append(f"exec_python_failed: {res.stderr.strip()[:200]}")
+    return errors
+
+
+def check_style(pages: dict[str, Path]) -> list[str]:
+    errors: list[str] = []
+    for path in pages.values():
+        if path.name == "Longtable.md":
+            continue
+        for line in _strip_fences(path.read_text(encoding="utf-8")).splitlines():
+            m = HEADING_RE.match(line)
+            if m and QUESTION_HEADING_RE.search(m.group(1).strip()):
+                errors.append(f"question_heading: {path.name} -> {m.group(1).strip()}")
+    return errors
+
+
+def run_all(wiki_dir: Path, repo_dir: Path, python: str, *, sandbox_repo: Path | None = None,
+            do_urls: bool = False) -> list[str]:
+    pages = _wiki_pages(wiki_dir)
+    if "Home" not in pages:
+        return ["missing_home: Home.md not found"]
+    errors: list[str] = []
+    errors.extend(check_links_and_reachability(wiki_dir, pages))
+    errors.extend(check_source_links(wiki_dir, pages, repo_dir))
+    errors.extend(check_style(pages))
+    script_file = Path(__file__).resolve()
+    extra = [script_file] if script_file.parent.parent == wiki_dir.resolve() else []
+    errors.extend(check_privacy(pages, [p for p in extra if p.name != "check_wiki.py"]))
+    errors.extend(check_cli_and_registry(pages, repo_dir, python))
+    if do_urls:
+        errors.extend(check_urls(pages))
+    if sandbox_repo is not None:
+        errors.extend(check_exec_tiny(sandbox_repo, python))
+    return errors
+
+
+def run_self_test(repo_dir: Path, python: str) -> list[str]:
+    failures: list[str] = []
+    cases = [
+        ("broken_link", "[bad](No-Such-Page)", "broken_link"),
+        ("broken_anchor", "[bad](Home#no-such-heading)", "broken_anchor"),
+        ("broken_source_link", f"[bad]({BLOB_PREFIX}quant_engine/not_real.py#L99999)", "broken_source_link"),
+        ("invalid_cli", "```bash\npython -m quant_engine ghost run -c configs/pipeline/tiny.yaml\n```", "invalid_cli"),
+        ("privacy_local_path", "/Users/example/secret", "privacy_local_path"),
+        ("privacy_internal_id", "LTQE-999", "privacy_internal_id"),
+        ("question_heading", "## 如何排查错误？", "question_heading"),
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, snippet, expected_tag in cases:
+            wdir = Path(tmp) / name
+            wdir.mkdir()
+            (wdir / "Home.md").write_text(f"# Home\n\n{snippet}\n", encoding="utf-8")
+            (wdir / "_Sidebar.md").write_text("- [Home](Home)\n", encoding="utf-8")
+            errs = run_all(wdir, repo_dir, python)
+            if not any(e.startswith(expected_tag) for e in errs):
+                failures.append(f"self_test_missed_{name}: got {errs}")
+    return failures
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Check LongTable Chinese GitHub Wiki.")
+    parser.add_argument("--wiki-dir", type=Path, required=True, help="path to Wiki clone")
+    parser.add_argument("--repo-dir", type=Path, required=True, help="path to main repo source")
+    parser.add_argument("--python", default=sys.executable, help="Python interpreter with quant_engine deps")
+    parser.add_argument("--exec-tiny", action="store_true", help="execute tiny CLI and Python examples")
+    parser.add_argument("--sandbox-repo", type=Path, default=None, help="isolated copy of main repo for --exec-tiny")
+    parser.add_argument("--check-urls", action="store_true", help="HEAD-check GitHub blob/main links")
+    parser.add_argument("--self-test", action="store_true", help="verify checker catches injected faults")
+    parser.add_argument("--json-report", type=Path, default=None, help="write JSON summary to path")
+    args = parser.parse_args(argv)
+
+    wiki_dir = args.wiki_dir.resolve()
+    repo_dir = args.repo_dir.resolve()
+    if not wiki_dir.is_dir() or not repo_dir.is_dir():
+        print("wiki-dir and repo-dir must exist", file=sys.stderr)
+        return 2
+    if args.exec_tiny:
+        if args.sandbox_repo is None or not args.sandbox_repo.is_dir():
+            print("--exec-tiny requires an existing --sandbox-repo", file=sys.stderr)
+            return 2
+        if args.sandbox_repo.resolve() == repo_dir:
+            print("--sandbox-repo must be separate from --repo-dir", file=sys.stderr)
+            return 2
+
+    errors = run_all(
+        wiki_dir,
+        repo_dir,
+        args.python,
+        sandbox_repo=args.sandbox_repo.resolve() if args.exec_tiny else None,
+        do_urls=args.check_urls,
+    )
+    self_test_errors = run_self_test(repo_dir, args.python) if args.self_test else []
+    all_errors = [*errors, *self_test_errors]
+    summary = {
+        "ok": not all_errors,
+        "pages": len(_wiki_pages(wiki_dir)),
+        "error_count": len(all_errors),
+        "errors": all_errors,
+    }
+    if args.json_report is not None:
+        args.json_report.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return 0 if not all_errors else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
