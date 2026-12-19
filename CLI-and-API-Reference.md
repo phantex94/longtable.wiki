@@ -2,6 +2,7 @@
 
 统一入口为 `python -m quant_engine <command> [<action>] -c <yaml> [--dry-run]`。
 共 **13 个一级命令、24 条调用路径**，与 [`quant_engine/registry.py`](https://github.com/phantex94/longtable/blob/main/quant_engine/registry.py) 和 `python -m quant_engine guide commands` 逐条一致。
+逐条操作顺序、产物路径与双向反查见 [CLI 全量操作地图](User-CLI-Operations-Map)；逐份 YAML 字段与差异见 [25 份 YAML 配置逐份说明](User-YAML-Configs)。
 
 退出码：`0` 成功；`1` 运行、一致性或验收失败；`2` 配置非法或拒绝执行。
 

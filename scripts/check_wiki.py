@@ -220,22 +220,29 @@ def check_cli_and_registry(pages: dict[str, Path], repo_dir: Path, python: str) 
         return [f"guide_configs_failed: {g_cfg.stderr.strip()[:200]}"]
     cfg_data = json.loads(g_cfg.stdout)
 
-    ref_path = pages.get("CLI-and-API-Reference")
-    if ref_path is not None:
-        ref_text = ref_path.read_text(encoding="utf-8")
+    for doc_name in ("CLI-and-API-Reference", "User-CLI-Operations-Map"):
+        doc_path = pages.get(doc_name)
+        if doc_path is None:
+            continue
+        doc_text = doc_path.read_text(encoding="utf-8")
         for row in cmd_data["commands"]:
             name = row["command"]
             actions = row["actions"]
             if actions:
                 for act in actions:
-                    if f"{name} {act}" not in ref_text and f"`{act}`" not in ref_text:
-                        errors.append(f"registry_missing: CLI-and-API-Reference.md missing `{name} {act}`")
-            elif f"`{name}`" not in ref_text:
-                errors.append(f"registry_missing: CLI-and-API-Reference.md missing `{name}`")
+                    if f"{name} {act}" not in doc_text and f"`{act}`" not in doc_text:
+                        errors.append(f"registry_missing: {doc_path.name} missing `{name} {act}`")
+            elif f"`{name}`" not in doc_text:
+                errors.append(f"registry_missing: {doc_path.name} missing `{name}`")
+    for doc_name in ("CLI-and-API-Reference", "User-YAML-Configs"):
+        doc_path = pages.get(doc_name)
+        if doc_path is None:
+            continue
+        doc_text = doc_path.read_text(encoding="utf-8")
         for cfgs in cfg_data["by_command"].values():
             for rel in cfgs:
-                if rel not in ref_text:
-                    errors.append(f"config_missing: CLI-and-API-Reference.md missing `{rel}`")
+                if rel not in doc_text:
+                    errors.append(f"config_missing: {doc_path.name} missing `{rel}`")
 
     for where, cmd in _extract_commands(pages):
         argv = shlex.split(cmd)[1:]
@@ -290,10 +297,21 @@ def check_exec_tiny(sandbox_repo: Path, python: str) -> list[str]:
         ["-m", "quant_engine", "guide", "configs"],
         ["-m", "quant_engine", "guide", "layers"],
         ["-m", "quant_engine", "guide", "sizing", "--ram-gb", "32"],
+        ["-m", "quant_engine", "mock", "-c", "configs/mock/tiny.yaml"],
         ["-m", "quant_engine", "pipeline", "-c", "configs/pipeline/tiny.yaml", "--dry-run"],
         ["-m", "quant_engine", "pipeline", "-c", "configs/pipeline/tiny.yaml"],
         ["-m", "quant_engine", "daily", "-c", "configs/pipeline/tiny.yaml", "--date", "2020-01-10"],
         ["-m", "quant_engine", "backfill", "-c", "configs/pipeline/tiny.yaml", "--start", "2020-01-02", "--end", "2020-01-09"],
+        ["-m", "quant_engine", "barra", "residualize", "-c", "configs/barra/tiny.yaml"],
+        ["-m", "quant_engine", "barra", "dump", "-c", "configs/barra/tiny.yaml"],
+        ["-m", "quant_engine", "ridge", "fit", "-c", "configs/ridge/tiny.yaml"],
+        ["-m", "quant_engine", "ridge", "infer", "-c", "configs/ridge/tiny.yaml"],
+        ["-m", "quant_engine", "ridge", "run", "-c", "configs/ridge/tiny.yaml"],
+        ["-m", "quant_engine", "multivalue", "prepare", "-c", "configs/multivalue/tiny.yaml"],
+        ["-m", "quant_engine", "multivalue", "run", "-c", "configs/multivalue/tiny.yaml"],
+        ["-m", "quant_engine", "multivalue", "daily", "-c", "configs/multivalue/tiny.yaml", "--date", "2021-01-04"],
+        ["-m", "quant_engine", "access", "workload", "-c", "configs/access/workload_tiny.yaml"],
+        ["-m", "quant_engine", "sweep", "-c", "configs/sweep/tiny.yaml"],
         ["-m", "quant_engine", "alpha", "check", "-c", "configs/alpha/check_tiny.yaml"],
     ]
     for argv in cmds:

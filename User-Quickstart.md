@@ -1,8 +1,9 @@
 # User 1：端到端调用场景（安装、组合链、增量与回填）
 
-本页只讲调用。每个场景给出完整可复制 YAML、CLI 命令、可验证输出、产出文件位置和取用代码。单案例调用（Barra / Ridge / 多值 / `alpha check`）、排查与验收见 [单案例调用、排查与验收](User-Operations-and-Troubleshooting)。
+本页把 **目标结果 → 完整 YAML → 关键字段 → CLI 命令 → 实际输出 → 判读与取用** 串成可执行 demo。
+全部 25 份 YAML 字段说明见 [25 份 YAML 配置逐份说明](User-YAML-Configs)，全部 24 条命令路径见 [CLI 全量操作地图](User-CLI-Operations-Map)，其余单案例（`barra` / `ridge` / `alpha check` / `multivalue` / `mock` / `access` / `sweep` / `benchmark` / `acceptance`）见 [单案例调用、排查与验收](User-Operations-and-Troubleshooting)。
 
-## 场景 0：环境安装与只读索引
+## 场景 0：安装环境与只读索引
 
 依赖 Python 3.11+ 和主仓库 [`requirements-dev.txt`](https://github.com/phantex94/longtable/blob/main/requirements-dev.txt)：
 
@@ -21,19 +22,22 @@ source .venv/bin/activate
 pip install -r requirements-dev.txt
 ```
 
-只读查询命令索引、YAML 列表和四层规则（无需 `-c`）：
+无须 YAML 的 4 条只读索引命令：
 
 ```bash
 python -m quant_engine guide commands
 python -m quant_engine guide configs
 python -m quant_engine guide layers
+python -m quant_engine guide sizing --tickers 5000 --days 300 --backdays 120 --alphas 1 --kernel-ms 80 --ram-gb 32
 ```
 
 统一退出码：`0` 成功；`1` 运行/一致性/验收失败；`2` YAML 非法或目录被拒。
 
-## 场景 1：运行完整组合链（`pipeline`）
+## 场景 1：同一个 `configs/pipeline/tiny.yaml` 搭配三个命令与 `run.mode`
 
-完整 YAML（对应仓库 [`configs/pipeline/tiny.yaml`](https://github.com/phantex94/longtable/blob/main/configs/pipeline/tiny.yaml)，可原样保存执行）：
+目标：构建并更新同一份 Barra + Ridge 组合链 store，并理解 `pipeline`、`daily`、`backfill` 与 `run.mode` / `run.topology` 的精确关系。
+
+完整 YAML（对应 [`configs/pipeline/tiny.yaml`](https://github.com/phantex94/longtable/blob/main/configs/pipeline/tiny.yaml)）：
 
 ```yaml
 case: pipeline
@@ -57,14 +61,31 @@ run:
   seed: 0
 ```
 
-调用命令：
+关键字段含义：
+- `case: pipeline`：同时供 `pipeline`、`daily`、`backfill` 三个命令复用。
+- `work_dir`：夹具、产出 `store/` 和运行记录 `runs/` 根目录。
+- `days: 16`：必须与引用的 `ridge: configs/ridge/tiny.yaml` 中 `profile.days` 相等。
+- `barra.policy_from`：跨文件读取 `configs/barra/tiny.yaml` 的 `policy:` 块。
+- `read_mode: shared_day`：同日融合扫描与共享轴（仅影响速度，不改结果）。
+- `run.mode`：**只控制 `pipeline`**（`full` 预加载日期块 / `incremental` 逐日单进程 / `sharded` Dask 分片）。
+- `run.topology`（省略时默认 `contiguous`）：**只控制 `backfill`**（`contiguous` 连续日期切分 / `cold_shards` 或 `shuffled` 打散分片）。
+
+### 命令与字段的实际联动矩阵
+
+| 命令 | 读哪些 `run.*` 字段 | 执行方式 |
+|---|---|---|
+| `pipeline -c configs/pipeline/tiny.yaml` | `run.mode`、`workers`、`shard_days`、`scheduler`、`seed`、`block_days` | 按 `run.mode` 跑全部 16 日（`full` / `incremental` / `sharded`） |
+| `daily -c configs/pipeline/tiny.yaml --date 2020-01-10` | 忽略 `run.mode` 与 `workers` | 固定单进程 `shared_day` 更新指定 `use_day` |
+| `backfill -c configs/pipeline/tiny.yaml --start 2020-01-02 --end 2020-01-09` | `run.topology`（默认 `contiguous`）、`workers`、`shard_days`、`scheduler`、`seed`、`block_days` | 忽略 `run.mode`，固定走 Dask 并行回填 `[start, end]` |
+
+### 1A. 全量运行（`pipeline`）
 
 ```bash
 python -m quant_engine pipeline -c configs/pipeline/tiny.yaml --dry-run
 python -m quant_engine pipeline -c configs/pipeline/tiny.yaml
 ```
 
-可验证输出（`--dry-run` 返回 `{"command": "pipeline", "action": null, "valid": true, "config": "configs/pipeline/tiny.yaml"}`；正式执行返回如下摘要）：
+`--dry-run` 返回 `{"command": "pipeline", "action": null, "valid": true, "config": "configs/pipeline/tiny.yaml"}`。正式执行输出：
 
 ```json
 {
@@ -86,40 +107,21 @@ python -m quant_engine pipeline -c configs/pipeline/tiny.yaml
 }
 ```
 
-产出文件位置：
-- 长表输出：`data/pipeline/tiny/store/alpha/alpha/<group>/use_day=<YYYY-MM-DD>/commit*.parquet`（含 `book_0000`、`book_0001`、`l1_pv`、`l1_alt`、`l2_expanding_lam1`、`l2_rolling_lam1`、`l3_combo`）。
-- 提交回执：`data/pipeline/tiny/store/alpha/receipts.jsonl`（唯一提交可见性来源）。
-- Ridge 模型与统计：`data/pipeline/tiny/store/ridge/`（`ridge_daily_stats`、`ridge_checkpoint`、`ridge_model`、`ridge_pin`、`ridge_fit_attempt`）。
-- 运行记录：`data/pipeline/tiny/runs/pipeline-*.json`（含 `argv`、YAML 全文、摘要 JSON）。
+判读：2 个 Barra 组 × 16 日 = `book:FRESH: 32`；Ridge 首日及 warmup 期无合法历史/模型，对应记录为 `UNAVAILABLE`。分别把 `run.mode` 改成 `incremental` 或 `sharded`（并换新 `work_dir`）实跑，三者 `status_counts` 完全一致：
 
-取用结果（Python 读取 `l3_combo` 最终输出和 Barra 残差）：
+| `run.mode` | 实测 `elapsed_ms`（tiny） | `status_counts` |
+|---|---:|---|
+| `full` | 135.4 | 完全一致 |
+| `incremental` | 188.8 | 完全一致 |
+| `sharded`（`topology: shuffled`） | 252.4 | 完全一致 |
 
-```python
-import polars as pl
-from quant_engine.api import OutputStore
-
-store = OutputStore("data/pipeline/tiny/store/alpha")
-# l3_combo 的 9 个 FRESH 日为 2020-01-13..2020-01-24
-rec = store.receipt("l3_combo", "2020-01-24", "tiny-base-16d-barra2x3-tiny-ridge")
-print(rec.status.value, rec.row_count)   # FRESH 6
-print(store.read(rec))                   # shape: (6, 3)
-
-# 按回执筛查全部 FRESH 的 Barra 组记录（16 个交易日）
-barra_fresh = [r for r in store.receipts("alpha") if r.output_group == "book_0000" and r.status.value == "FRESH"]
-print(len(barra_fresh), store.read(barra_fresh[-1]).head(3))   # 16, shape: (3, 5)
-```
-
-## 场景 2：单日增量更新（`daily`）与区间回填（`backfill`）
-
-直接复用场景 1 的完整 YAML `configs/pipeline/tiny.yaml`。
-
-单日增量命令：
+### 1B. 单日增量更新（`daily`）
 
 ```bash
 python -m quant_engine daily -c configs/pipeline/tiny.yaml --date 2020-01-10
 ```
 
-可验证输出：
+实测输出：
 
 ```json
 {
@@ -140,21 +142,38 @@ python -m quant_engine daily -c configs/pipeline/tiny.yaml --date 2020-01-10
 }
 ```
 
-区间回填命令（默认 `topology: contiguous` 连续日期分片）：
+判读：`2020-01-10` 位于 `l2_rolling_lam1` 与 `l3_combo` 的 warmup 期间，因此 7 个输出组里 5 组 `FRESH`、2 组 `UNAVAILABLE`。
+
+### 1C. 区间回填（`backfill`）
 
 ```bash
 python -m quant_engine backfill -c configs/pipeline/tiny.yaml --start 2020-01-02 --end 2020-01-09
 ```
 
-可验证输出：`use_days=6`、`topology="contiguous"`、`status_counts` 与场景 1 全量执行完全一致（`book:FRESH=32`、`l1:FRESH=31`、`l1:UNAVAILABLE=1`、`l2:FRESH=22`、`l2:UNAVAILABLE=10`、`l3:FRESH=9`、`l3:UNAVAILABLE=7`）。
+实测输出：`topology="contiguous"`、`first="2020-01-02"`、`last="2020-01-09"`、`use_days=6`、`workers=4`、`shard_days=3`。注意 `backfill` 返回的 `status_counts` 汇总的是当前 store 内**全部已提交回执**（在先跑过 16 日 `pipeline` 的同一 store 上执行时仍显示全量 16 日计数）。
 
-改用自定义新区间或新工作目录时，复制 `configs/pipeline/tiny.yaml` 为新文件后修改 `work_dir`（如 `data/pipeline/custom_tiny`）与 `run.workers` 再执行；复用已有 store 仅限参数和快照完全一致的场景。
+若要对比 `topology: shuffled`，复制 `configs/pipeline/tiny.yaml` 到新文件，修改 `work_dir`（如 `data/pipeline/tiny_sharded_demo`）、设置 `run.topology: shuffled`，再运行 `backfill`。
 
-取用最新运行记录：
+### 1D. 产出位置与取用代码
+
+- 长表产出：`data/pipeline/tiny/store/alpha/alpha/<group>/use_day=<YYYY-MM-DD>/commit*.parquet`
+- 提交回执：`data/pipeline/tiny/store/alpha/receipts.jsonl`
+- Ridge 模型与统计：`data/pipeline/tiny/store/ridge/`
+- 运行记录：`data/pipeline/tiny/runs/{pipeline,daily,backfill}-*.json`
 
 ```python
 import json
 from pathlib import Path
+from quant_engine.api import OutputStore
+
+store = OutputStore("data/pipeline/tiny/store/alpha")
+# l3_combo 的 9 个 FRESH 日为 2020-01-13..2020-01-24
+rec = store.receipt("l3_combo", "2020-01-24", "tiny-base-16d-barra2x3-tiny-ridge")
+print(rec.status.value, rec.row_count)   # FRESH 6
+print(store.read(rec))                   # shape: (6, 3)
+
+barra_fresh = [r for r in store.receipts("alpha") if r.output_group == "book_0000" and r.status.value == "FRESH"]
+print(len(barra_fresh), store.read(barra_fresh[-1]).head(3))   # 16, shape: (3, 5)
 
 latest = sorted(Path("data/pipeline/tiny/runs").glob("daily-*.json"))[-1]
 payload = json.loads(latest.read_text())

@@ -7,8 +7,10 @@
 - [3. 模型扩展、改动入口与测试](Developer-Extending-and-Testing)
 
 ### User
-- [1. 端到端调用场景（安装 / 组合链 / 回填）](User-Quickstart)
-- [2. 单案例调用、排查与验收](User-Operations-and-Troubleshooting)
+- [1. 端到端调用场景](User-Quickstart)
+- [2. 25 份 YAML 配置逐份说明](User-YAML-Configs)
+- [3. CLI 全量操作地图](User-CLI-Operations-Map)
+- [4. 单案例调用、排查与验收](User-Operations-and-Troubleshooting)
 
 ### Researcher
 - [1. Ridge 增广 Gram 矩阵与算例](Researcher-Ridge-Gram)
