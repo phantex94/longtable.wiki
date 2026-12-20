@@ -25,7 +25,7 @@ class ConstantMean:
     def predict(self, features, model):
         return np.full(len(features), model.item())
 
-inputs = TrainingInputs("config/families", "ridge/label", "ridge/weight")
+inputs = TrainingInputs("configs/families", "ridge/label", "ridge/weight")
 group = FeatureGroup("features", "ridge/raw/pv", ("alpha_000",))
 cfg = TrainingConfig(inputs, (group,), days=8, warmup=4, gap=2, rolling_l=4, refit_every=4)
 model = ConstantMean()
@@ -34,7 +34,7 @@ lab = Lifecycle(fixture_root, out_root, cfg, (Series("mean"),),
 run_full(lab, days=(anchor_day,))
 ```
 
-需要跨日缓存充分统计量（如 Ridge 的每日 `J_t = Z^T W Z`）时，参照 [`quant_engine/models/ridge/`](https://github.com/phantex94/longtable/blob/main/quant_engine/models/ridge) 继承或特化 `TrainingLifecycle`。
+需要跨日缓存充分统计量（如 Ridge 的每日 `J_t = Z^T W Z`）时，参照 [`quant_engine/models/ridge/`](https://github.com/phantex94/longtable/tree/main/quant_engine/models/ridge) 继承或特化 `TrainingLifecycle`。
 
 ### 生命周期强制的 6 条不变量
 
@@ -54,8 +54,8 @@ run_full(lab, days=(anchor_day,))
 | 新增模型（含训练与 pin） | `quant_engine/models/<name>/` | 实现 `Trainer` / `Predictor` 或特化 `TrainingLifecycle` |
 | 新增顶层模块 `quant_engine/<mod>.py` | [`tests/test_architecture_layers.py`](https://github.com/phantex94/longtable/blob/main/tests/test_architecture_layers.py) | 显式分配层号（0–3） |
 | 新增验收用例 | [`quant_engine/acceptance.py`](https://github.com/phantex94/longtable/blob/main/quant_engine/acceptance.py)（`CASES`） | 对应 `acceptance/test_matrix.csv` 行 |
-| 修改 Barra 算子/数值策略 | [`quant_engine/operators/barra/`](https://github.com/phantex94/longtable/blob/main/quant_engine/operators/barra) | 路径 `B0..B3`；`B0` 直走 `reference/oracles.py:raw_wls_residual` |
-| 修改 Ridge 求解与日统计 | [`quant_engine/models/ridge/`](https://github.com/phantex94/longtable/blob/main/quant_engine/models/ridge) | `kernel.py`、`series.py`、`config.py`、`lab.py` |
+| 修改 Barra 算子/数值策略 | [`quant_engine/operators/barra/`](https://github.com/phantex94/longtable/tree/main/quant_engine/operators/barra) | 路径 `B0..B3`；`B0` 直走 `reference/oracles.py:raw_wls_residual` |
+| 修改 Ridge 求解与日统计 | [`quant_engine/models/ridge/`](https://github.com/phantex94/longtable/tree/main/quant_engine/models/ridge) | `kernel.py`、`series.py`、`config.py`、`lab.py` |
 | 修改组合链调度 | [`quant_engine/chain.py`](https://github.com/phantex94/longtable/blob/main/quant_engine/chain.py)、[`book.py`](https://github.com/phantex94/longtable/blob/main/quant_engine/book.py) | 保持 `tasks == P`、`processes=True`、`threads=1`、`release_engine` |
 
 ## 核心数值与异常约束
@@ -66,15 +66,31 @@ run_full(lab, days=(anchor_day,))
 
 ## 验证命令
 
+全部测试位于 `tests/`（含造数器与 Parquet 检查 `tests/core/test_mock_generator.py`）。`pyproject.toml` 注册 `slow` 标记（端到端、多进程与大工作负载用例），据此分两档：
+
+| 档位 | 命令 | 用途 |
+|---|---|---|
+| 快速 | `python -m pytest -q -m "not slow"` | 日常开发、每次改动后自检 |
+| 全量 | `python -m pytest -q` | 交付前一次性运行，含全部 `slow` 端到端与多进程用例 |
+
+同步时实测：快速档 520 项通过（跳过 41 项 `slow`），全量 561 项通过。
+
 ```bash
+# 快速档（跳过 slow）
+python -m pytest -q -m "not slow"
+
 # 分层 AST 守卫与模型扩展示例
 python -m pytest -q tests/test_architecture_layers.py tests/test_lifecycle.py
 
 # CLI、文档命令与技能路由一致性
 python -m pytest -q tests/test_cli.py tests/test_docs_cli.py tests/test_agent_ops.py
 
+# Fallback 告警、fallback.jsonl 与重放汇总
+python -m pytest -q tests/test_cli.py -k timing_fallback
+python -m pytest -q tests/core/test_fallback_log.py
+
 # 研究接口（alpha check / open_context / project_panel）
-python -m pytest -q tests/test_m5_alpha_check_and_projection.py
+python -m pytest -q tests/test_alpha_check.py tests/access/test_projection.py
 
 # 滚动日面板与访问层
 python -m pytest -q tests/access/test_rolling_panel.py
@@ -84,5 +100,5 @@ python -m pytest -q
 python -m quant_engine acceptance -c configs/acceptance/tiny.yaml
 ```
 
-`tests/test_architecture_layers.py` 静态检查包初始化、嵌套导入、类型分支和字面量形式的 `importlib.import_module` / `__import__`。
+`tests/test_architecture_layers.py` 静态检查包初始化、嵌套导入、类型分支和字面量形式的 `importlib.import_module` / `__import__`；新增顶层模块必须分配层号，`utils/fallback_logging.py` 属 Layer 0。
 `tests/test_docs_cli.py` 提取仓库 `.md` / `.yaml` 中所有 `python -m quant_engine ...` 命令逐条执行 `--dry-run`。

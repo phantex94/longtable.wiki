@@ -17,7 +17,7 @@
 | `configs/ridge/dev.yaml` | `ridge` | `ridge fit\|infer\|run` | 760 日、`N=64, K=20`、`rolling_L=252`、`warmup=512`、`gap=6`、`label_horizon=5` | 业务时钟（`refit_rule=calendar_quarter_end`）；`run.mode=sharded`、`shard_days=20`；`bench` 测 `R0..R4`（5 次重复） | 同上 |
 | `configs/ridge/realistic.yaml` | `ridge` | `ridge fit\|infer\|run` | 2520 日、`N=3000, K=100`、`rolling_L=512`、`warmup=512`、`gap=6`、`label_horizon=5` | 启用 `reference_sample=3`、`parallel=8`、`dask_workers=2`；`bench` 仅测 `R2/R3/R4`（`warmup=0, repetitions=1, workers=[8]`） | 同上 |
 | `configs/alpha/check_tiny.yaml` | `alpha_check` | `alpha check` | 引用 `workload_tiny.yaml`（`N=500, W=20`），检查 `2023-02-13..2023-02-17`（5 日） | 本组唯一示例；加载 `MultiOutputVecAlpha`（10 输出，`allow_inf=true`），`raw_budget_mb=128` | 首次运行自动按 `fixture.workload` 构建/复用夹具 |
-| `configs/mock/tiny.yaml` | `mock` | `mock` | 生成 6 套 `tiny` 种子夹具（3 个 `barra` + 2 个 `ridge` + 1 个 `near_threshold`） | 本组唯一配置；已完整存在的目录保持不动、不覆盖 | 依赖 `config/lab.json` 形状与种子 |
+| `configs/mock/tiny.yaml` | `mock` | `mock` | 生成 6 套 `tiny` 种子夹具（3 个 `barra` + 2 个 `ridge` + 1 个 `near_threshold`） | 本组唯一配置；已完整存在的目录保持不动、不覆盖 | 依赖 `configs/lab.json` 形状与种子 |
 | `configs/multivalue/tiny.yaml` | `multivalue` | `multivalue prepare\|run\|daily\|latency` | 24 标的、8 分析师、45 日（起始 `2020-11-23`），`lookback=6`、`staleness_days=7`、`history_days=10` | 最小回归规模，用于日常验证与 `daily --date 2021-01-04` | `run`/`daily`/`latency` 依赖 `prepare` 生成的夹具（`run` 也会自动复用/构建） |
 | `configs/multivalue/dev.yaml` | `multivalue` | `multivalue prepare\|run\|daily\|latency` | 400 标的、40 分析师、160 日（起始 `2020-09-01`），`lookback=30`、`staleness_days=30`、`history_days=40` | 中等规模，窗口和陈旧期拉长至 30 | 同上 |
 | `configs/multivalue/realistic.yaml` | `multivalue` | `multivalue prepare\|run\|daily\|latency` | 5000 标的、250 分析师、300 日（起始 `2020-03-02`），`lookback=66`、`staleness_days=90`、`history_days=70` | 大规模，默认 90 日陈旧期与 66 交易日窗口 | 同上 |
@@ -44,11 +44,11 @@
 |---|---|---|---|
 | `case` | 固定 `"pipeline"` | 必填 | CLI 校验标识，与命令不匹配时退出 `2` |
 | `profile` | 字符串（如 `tiny`/`dev`） | 必填 | 参与夹具目录命名与回执 `snapshot` 标签 |
-| `work_dir` | 路径（相对仓库根或绝对） | 必填 | 夹具 `fixtures/`、产出 `store/`、运行记录 `runs/` 根目录 |
+| `work_dir` | 路径（相对仓库根或绝对） | 必填 | 夹具 `fixtures/`、产出 `store/`、运行记录 `runs/` 根目录；`store/alpha/receipts.jsonl` 是权威提交日志，每个新提交的 alpha `FALLBACK` 另追加一行到 `store/alpha/fallback.jsonl` 并在 stderr 打一行 `WARNING` |
 | `days` | 整数 `>= 2`（交易日） | 必填 | 生成和运行的使用日数量；配置了 `ridge` 时**必须**等于 `ridge` 文件里的 `profile.days` |
 | `scenario` | `"base"` \| `"timing"` | 必填 | `timing` 会向合成源注入缺包/晚到/故障，用于验证 `FALLBACK` 与 `EXCLUDED` |
 | `read_mode` | `"shared_day"` \| `"shared_rings"` \| `"independent"` | 必填 | 同日多组共享读取策略（仅影响速度，不改结果）：`shared_day` 融合扫描与共享轴（推荐） |
-| `barra.barra_profile` | `config/lab.json` 中 `barra.profiles` 键名（`tiny`/`dev`/`realistic`/`full_scale`） | 配置 `barra` 时必填 | 决定 `n`、`p`、`mask_groups`、`coverage` |
+| `barra.barra_profile` | `configs/lab.json` 中 `barra.profiles` 键名（`tiny`/`dev`/`realistic`/`full_scale`） | 配置 `barra` 时必填 | 决定 `n`、`p`、`mask_groups`、`coverage` |
 | `barra.datasets` | 整数 `>= 1` | 同上 | 原始 alpha 数据集数 = Barra L1 输出组数 |
 | `barra.alphas_per_dataset` | 整数 `>= 1` | 同上 | 每组内 alpha 列数（总 alpha 数 = `datasets × alphas_per_dataset`） |
 | `barra.path` | `"B1"` \| `"B2"` \| `"B3"` | 同上 | Barra 残差化内核路径（`B3` 为稠密互补 Gram + 稀疏紧凑路线） |
@@ -56,7 +56,7 @@
 | `ridge` | 路径或 `null`（跨文件引用） | 可选 | 指向 `configs/ridge/*.yaml`，复用其中的 `profile` 与 `series`；设 `null` 或省略时仅跑 Barra 因子簿 |
 | `run.mode` | `"full"` \| `"incremental"` \| `"sharded"` | 必填 | **仅控制 `pipeline` 命令**：`full` 预加载日期块，`incremental` 逐日单进程，`sharded` Dask 分片乱序/并行；`daily` 始终单进程，`backfill` 始终走并行回填 |
 | `run.workers` | 整数 `>= 1` | 必填 | `pipeline`（`sharded`）和 `backfill` 的 Dask worker 进程数 |
-| `run.shard_days` | 整数 `>= 1`（交易日） | 必填 | 每个 Dask 分片的交易日跨度（`cold_shards`/`shuffled` 拓扑生效） |
+| `run.shard_days` | 整数 `>= 1`（交易日） | 必填 | 每个 Dask 分片的交易日跨度（`pipeline` 的 `sharded` 模式与 `backfill` 的 `cold_shards`/`shuffled` 拓扑使用） |
 | `run.scheduler` | `"sync"` \| `"threads"` \| `"processes"` | 必填 | Ridge 并行通道调度器（Barra-only 因子簿始终用进程池） |
 | `run.seed` | 整数 | 必填 | 分片打乱顺序时的随机种子 |
 | `run.block_days` | 整数 `>= 1` 或 `null` | 可选（默认 `null`） | 预加载块大小（`null` 时按自然月分块） |
@@ -85,9 +85,9 @@
 
 | 字段路径 | 类型 / 取值 / 单位 | 必填 / 默认 | 作用范围与修改效果 |
 |---|---|---|---|
-| `case` / `fixture` / `out` | `"ridge"` / 路径 / 路径 | 必填 | `fixture` 不完整时 CLI 自动造数；`out` 下产 `alpha/`、`ridge/`、`runs/` |
+| `case` / `fixture` / `out` | `"ridge"` / 路径 / 路径 | 必填 | `fixture` 不完整时 CLI 自动造数；`out` 下产 `alpha/`、`ridge/`、`runs/`；alpha `FALLBACK` 事件追加到 `out/alpha/fallback.jsonl`（与 `receipts.jsonl` 同目录） |
 | `snapshot` | 字符串或 `null` | 可选（默认 `null`） | 显式快照标签（默认取 `fixture` 目录名） |
-| `inputs.{registry, pv, alt, label, weight}` | 目录路径、4 个 Data Family 名 | 必填 | `registry` 默认 `config/families`；`pv`/`alt` 为 L1 特征族，`label`/`weight` 仅训练通道读 |
+| `inputs.{registry, pv, alt, label, weight}` | 目录路径、4 个 Data Family 名 | 必填 | `registry` 在内置配置中均为 `configs/families`（相对仓库根解析，目录不存在即退出码 `2`）；`pv`/`alt` 为 L1 特征族，`label`/`weight` 仅训练通道读 |
 | `inputs.sample_policy` | `"observed"` \| `"include_filled"` | 可选（默认 `"observed"`） | `include_filled` 时必须同时给数值 `feature_fill`；改变会生成新 `spec_id` |
 | `inputs.feature_fill` | 数值或 `null` | 可选（默认 `null`） | 缺失/空 L1 特征填入 `J_t` 的数值 |
 | `profile.{name, days, k, rolling_L, warmup, gap, label_horizon, lambda}` | 字符串、正整数、`k>=2`、`gap>=0`、`lambda>0` | 必填 | 定义特征数 `K`、滚动窗口 `L`、预热期、标签间隔与基础正则 |
@@ -103,7 +103,7 @@
 
 | 字段路径 | 类型 / 取值 / 单位 | 必填 / 默认 | 作用范围与修改效果 |
 |---|---|---|---|
-| `case` / `work_dir` | `"alpha_check"` / 路径 | 必填 | 产出 `alpha_check.json`、`stores/{full,incremental,independent}/`、`runs/` |
+| `case` / `work_dir` | `"alpha_check"` / 路径 | 必填 | 产出 `alpha_check.json`、`stores/{full,incremental,independent}/`、`runs/`；发生 alpha `FALLBACK` 时各 store 目录另有 `fallback.jsonl` |
 | `fixture` | 路径，或 `{workload: <yaml>}` | 必填 | 传目录路径直接读已有夹具（含 `calendar.json`/`families/`）；传 `workload` 自动复用/生成对应夹具 |
 | `start` / `end` | ISO 日期字符串（`start <= end`） | 必填 | 闭区间检查目标日 |
 | `raw_budget_mb` | 有限浮点数 `>= 0`（MB） | 可选（默认 `512.0`） | 内存预算，检查结果会对比估算需求并提示超限 |
@@ -128,7 +128,7 @@
 |---|---|---|---|
 | `case` / `profile` / `fixture` / `work_dir` / `out_dir` | `"multivalue"` / 字符串 / 路径 | 必填 | `fixture` 存 TC04 合成数据，`work_dir` 存 store 和 runs，`out_dir` 存验收/延迟表 |
 | `mock.{profile, seed, faults[]}` | `tiny\|dev\|realistic`、整数、`kind@idx` | `faults` 默认 `[]` | `kind` 取 `missing`/`not_committed`/`late`/`corrupt`/`empty`；用于向第 `idx` 个交易日注入故障 |
-| `alpha.{fields, lookback, staleness_days, shift?, aggregates?}` | 字符串列表、交易日、自然日、整数或 `null`、字典 | `shift` 默认 `null`；`aggregates` 默认全集 | 校验器强制要求 `lookback` 覆盖的日历天数 `>= staleness_days`，否则退出 `2`；`aggregates` 支持 `count`/`mean`/`median`/`dispersion`/`latest`/`custom:<mod>:<fn>` 与 `fiscal: fy1\|fy2` |
+| `alpha.{fields, lookback, staleness_days, shift?, aggregates?}` | 字符串列表、交易日、自然日、整数或 `null`、字典 | `shift` 默认 `null`；`aggregates` 默认全集 | 校验器强制要求 `lookback` 覆盖的日历天数 `>= staleness_days`，否则退出 `2`；`aggregates` 支持 `count`/`mean`/`median`/`dispersion`/`latest`/`custom:<mod>:<fn>` 与 `fiscal: fy1\|fy2`；除 `count` 外每项必须给 `field`；内置 YAML 的 `trimmed_fy1` 使用 `custom:quant_engine.operators.multivalue.alphas:trimmed_mean`（旧前缀 `quant_engine.multivalue.alphas` 仍兼容映射） |
 | `run.{mode, workers, shard_days, scheduler}` | `full\|incremental\|sharded`、`sync\|threads\|processes` | `mode` 必填；其余默认 `4/7/processes` | 控制 `multivalue run` 执行模式 |
 | `latency.{history_days, days, warmup_runs, repetitions, threads, fresh_process}` | 整数/布尔 | 整块可选（`multivalue latency` 必填） | 控制 M-07 单日延迟基准的前置历史天数、测试天数与新进程测试 |
 
@@ -155,12 +155,13 @@
 | 字段路径 | 类型 / 取值 / 单位 | 必填 / 默认 | 作用范围与修改效果 |
 |---|---|---|---|
 | `case` / `profile` / `work_dir` / `threads` | `"access_workload"` / 字符串 / 路径 / 正整数 | `threads` 默认 `1` | 产出 `workload_metrics.csv`、`workload_summary.json`、`runs/` |
-| `fixture.{tickers, days, backdays, seed, start, ...}` | `tickers>=20`, `days>=5`, `backdays>=2` | 可选 `instrument_mapping`、`events_per_day_min/max`、`late_row_rate`、`d2_zero_vol_days` | 生成 5 源异构夹具（含稀疏事件修订、晚到行与零成交除零日） |
+| `fixture.{tickers, days, backdays, seed, start, ...}` | `tickers>=20`, `days>=5`, `backdays>=2` | 可选 `instrument_mapping`、`events_per_day_min/max`（默认 `150/300`）、`late_row_rate`（默认 `0.035`，须 `< 1`）、`d2_zero_vol_days`（默认 `3`） | 生成 5 源异构夹具（含稀疏事件修订、晚到行与零成交除零日） |
 | `cases[]` | 子集 `TC-B1..TC-B6` | 必填 | 选择执行哪些用例 |
 | `b2_alpha_counts[]` | 正整数列表（如 `[10, 50]`） | 必填 | TC-B2 扩展测试的因子数 |
 | `access.{raw_budget_mb, map_budget_mb, block_budget_mb}` | MB 数值 | 必填 | 常规用例 Ring 预算 |
 | `b4.{raw_budget_mb, parity_days}` | MB 数值、整数 | 必填 | TC-B4 紧预算压力测试参数与一致性核对天数 |
-| `b6.{alphas, short_days}` | 正整数、整数列表 | 可选（默认 `50, [1,5]`） | TC-B6 短窗重计算因子并行参数 |
+| `b6.{alphas, short_days}` | 正整数、整数列表 | `cases` 含 `TC-B6` 时必填；未启用时取默认 `alphas=50`、`short_days=[1, min(5, fixture.days)]` | TC-B6 短窗重计算因子并行参数；每个 `short_days` 须 `<= fixture.days` |
+| `block_days` | 正整数或 `null` | 可选（默认 `null`） | 预加载块大小 |
 | `dask.{workers, cold_shard_days}` | 正整数 | 必填 | TC-B5/B6 的 Dask worker 数与冷分片天数 |
 
 ### 2.9 `benchmark`（`quant_engine/config.py:parse_benchmark`）
@@ -221,7 +222,6 @@ run:
   workers: 4
   shard_days: 3
   scheduler: threads
-  topology: shuffled
   seed: 0
 ```
 

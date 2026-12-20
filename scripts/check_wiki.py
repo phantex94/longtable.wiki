@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Repeatable checker for the LongTable Chinese GitHub Wiki.
 
-Validates CLI commands against the registry, internal links and heading anchors,
-GitHub blob/main source links and line ranges, private-info leaks, optional
-sandbox execution, and negative self-tests. No content hashes are used.
+Validates CLI commands, internal links and anchors, blob/tree source links,
+stale post-cleanup paths, embedded YAML drift, private-info leaks, optional
+sandbox execution (tiny + fallback audit + jq recipes), and self-tests.
 """
 from __future__ import annotations
 
@@ -16,15 +16,32 @@ import subprocess
 import sys
 import tempfile
 from collections import deque
+
+import yaml
 from pathlib import Path
 
-BLOB_PREFIX = "https://github.com/phantex94/longtable/blob/main/"
+REPO_URL = "https://github.com/phantex94/longtable"
+BLOB_PREFIX = f"{REPO_URL}/blob/main/"
+WIKI_URL = f"{REPO_URL}/wiki"
+FALLBACK_PAGE = "User-Operations-and-Troubleshooting"
+FALLBACK_SCENARIO_DIR = "data/pipeline/wiki_timing"
 SKIP_ORPHAN = {"Home.md", "_Sidebar.md", "_Footer.md", "Longtable.md"}
 CMD_RE = re.compile(r"python3? (?:-m quant_engine(?:\.[\w.]+)?|[\w./-]+\.py)(?:[^`|#\n(]*)")
 LINK_RE = re.compile(r"(?<!!)\[[^\]]+\]\(([^)\s]+)\)")
 HEADING_RE = re.compile(r"^#{1,6}\s+(.*?)\s*#*\s*$")
 FENCE_RE = re.compile(r"^(```|~~~)")
-BLOB_RE = re.compile(r"https://github\.com/phantex94/longtable/blob/main/([^#)\s]+)(?:#L(\d+)(?:-L(\d+))?)?")
+BLOB_RE = re.compile(r"https://github\.com/phantex94/longtable/(blob|tree)/main/([^#)\s`]+)(?:#L(\d+)(?:-L(\d+))?)?")
+FENCED_PATH_RE = re.compile(
+    r"(?<![\w./-])((?:configs|quant_engine|alphas|docs|tests|mock|reference|acceptance)/[\w./-]+\.(?:py|yaml|json|md|csv))\b"
+)
+STALE_PATTERNS = (
+    ("config_dir", re.compile(r"(?<![\w./-])config/")),
+    ("checks_dir", re.compile(r"(?<![\w./-])checks/")),
+    ("references_dir", re.compile(r"(?<![\w./-])references/")),
+    ("deleted_file", re.compile(r"START_ASTRA|QA_REPORT|IMPLEMENTATION_PLAN|MANIFEST\.sha256|docs/intent")),
+    ("partial_glob", re.compile(r"configs/[\w/]*\w\*")),
+)
+YAML_SOURCE_RE = re.compile(r"对应 \[`(configs/[\w./-]+\.yaml)`\]")
 PATH_REF_RE = re.compile(
     r"`((?:configs|config|quant_engine|alphas|docs|tests|mock|reference|acceptance)/[A-Za-z0-9_./-]+)`"
 )
@@ -42,7 +59,7 @@ PLACEHOLDERS = {
 }
 QUESTION_HEADING_RE = re.compile(r"(?:[?？]|^(?:\d+[.、]\s*)?(?:如何|为什么|怎么|何时|什么|哪些))")
 PRIVATE_PATTERNS = (
-    ("local_path", re.compile(r"(?:/Users/|/home/|/var/folders/|C:\\\\|~?/\.herdr)")),
+    ("local_path", re.compile(r"(?:/Users/|/home/|/var/folders/|/tmp/|/private/|C:\\\\|~?/\.herdr)")),
     ("internal_id", re.compile(r"\b(?:LTQE-\d+|work-\d+|work/\d+)\b")),
     ("commit_hash_in_blob", re.compile(r"github\.com/phantex94/longtable/blob/[0-9a-f]{7,40}/")),
     ("secret_token", re.compile(r"\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16})\b")),
@@ -88,6 +105,23 @@ def _heading_anchors(md_text: str) -> set[str]:
 
 def _wiki_pages(wiki_dir: Path) -> dict[str, Path]:
     return {p.stem: p for p in sorted(wiki_dir.glob("*.md"))}
+
+
+def _fenced_blocks(text: str) -> list[tuple[str, str, int]]:
+    """Return (language, body, start line index) for each fenced block."""
+    blocks, lines, lang, buf, start = [], text.splitlines(), None, [], 0
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        if FENCE_RE.match(stripped):
+            if lang is None:
+                lang, buf, start = stripped[3:].strip(), [], i
+            else:
+                blocks.append((lang, "\n".join(buf), start))
+                lang = None
+            continue
+        if lang is not None:
+            buf.append(line)
+    return blocks
 
 
 def _run_py(python: str, args: list[str], cwd: Path) -> subprocess.CompletedProcess:
@@ -141,11 +175,14 @@ def check_source_links(wiki_dir: Path, pages: dict[str, Path], repo_dir: Path) -
         if path.name == "Longtable.md":
             continue
         text = path.read_text(encoding="utf-8")
-        for rel, l1, l2 in BLOB_RE.findall(text):
+        for kind, rel, l1, l2 in BLOB_RE.findall(text):
             target = repo_dir / rel
             if not target.exists():
-                errors.append(f"broken_source_link: {path.name} -> {BLOB_PREFIX}{rel}")
+                errors.append(f"broken_source_link: {path.name} -> {REPO_URL}/{kind}/main/{rel}")
                 continue
+            if (kind == "blob") != target.is_file():
+                want = "blob" if target.is_file() else "tree"
+                errors.append(f"source_link_kind: {path.name} -> {kind}/main/{rel} (use {want}/main/)")
             if l1 and target.is_file():
                 total = len(target.read_text(encoding="utf-8", errors="ignore").splitlines())
                 end_line = int(l2 or l1)
@@ -157,6 +194,44 @@ def check_source_links(wiki_dir: Path, pages: dict[str, Path], repo_dir: Path) -
                 continue
             if not (repo_dir / cleaned).exists():
                 errors.append(f"missing_repo_path: {path.name} -> {cleaned}")
+        for _, body, _ in _fenced_blocks(text):
+            for ref in FENCED_PATH_RE.findall(body):
+                if not (repo_dir / ref).exists():
+                    errors.append(f"missing_repo_path_in_code: {path.name} -> {ref}")
+    return errors
+
+
+def check_stale_paths(pages: dict[str, Path]) -> list[str]:
+    errors: list[str] = []
+    for path in pages.values():
+        if path.name == "Longtable.md":
+            continue
+        text = re.sub(r"https?://\S+", "", path.read_text(encoding="utf-8"))
+        for kind, pat in STALE_PATTERNS:
+            for m in pat.finditer(text):
+                line = text[: m.start()].count("\n") + 1
+                errors.append(f"stale_{kind}: {path.name}:{line} -> {m.group(0)}")
+    return errors
+
+
+def check_yaml_blocks(pages: dict[str, Path], repo_dir: Path) -> list[str]:
+    """Embedded 'complete YAML' blocks must equal the referenced configs/ file."""
+    errors: list[str] = []
+    for path in pages.values():
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for lang, body, start in _fenced_blocks("\n".join(lines)):
+            if lang != "yaml":
+                continue
+            context = "\n".join(lines[max(0, start - 3):start])
+            m = YAML_SOURCE_RE.search(context)
+            if not m:
+                continue
+            source = repo_dir / m.group(1)
+            if not source.is_file():
+                errors.append(f"yaml_source_missing: {path.name} -> {m.group(1)}")
+                continue
+            if yaml.safe_load(body) != yaml.safe_load(source.read_text(encoding="utf-8")):
+                errors.append(f"yaml_drift: {path.name}:{start + 1} differs from {m.group(1)}")
     return errors
 
 
@@ -275,12 +350,14 @@ def check_urls(pages: dict[str, Path]) -> list[str]:
     errors: list[str] = []
     urls = set()
     for path in pages.values():
+        if not path.name.startswith("_"):
+            urls.add(f"{WIKI_URL}/{path.stem}")
         if path.name == "Longtable.md":
             continue
-        for rel, _, _ in BLOB_RE.findall(path.read_text(encoding="utf-8")):
-            urls.add(BLOB_PREFIX + rel)
+        for kind, rel, _, _ in BLOB_RE.findall(path.read_text(encoding="utf-8")):
+            urls.add(f"{REPO_URL}/{kind}/main/{rel}")
     for url in sorted(urls):
-        req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "longtable-wiki-check"})
+        req = urllib.request.Request(url, method="GET", headers={"User-Agent": "longtable-wiki-check"})
         try:
             with urllib.request.urlopen(req, timeout=15) as resp:
                 if resp.status >= 400:
@@ -344,6 +421,49 @@ def check_exec_tiny(sandbox_repo: Path, python: str) -> list[str]:
     return errors
 
 
+def check_exec_fallback(sandbox_repo: Path, python: str, pages: dict[str, Path]) -> list[str]:
+    """Run the tiny timing scenario twice, then the documented jq recipes."""
+    raw = yaml.safe_load((sandbox_repo / "configs/pipeline/tiny.yaml").read_text(encoding="utf-8"))
+    raw.update(scenario="timing", work_dir=FALLBACK_SCENARIO_DIR)
+    work_dir = sandbox_repo / FALLBACK_SCENARIO_DIR
+    if work_dir.exists():
+        shutil.rmtree(work_dir)
+    config = sandbox_repo / "data" / "wiki_timing.yaml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+    argv = ["-m", "quant_engine", "pipeline", "-c", str(config.relative_to(sandbox_repo))]
+    events_path = work_dir / "store" / "alpha" / "fallback.jsonl"
+
+    first = _run_py(python, argv, sandbox_repo)
+    if first.returncode != 0 or not events_path.is_file():
+        return [f"exec_fallback_failed: {first.stderr.strip()[-200:]}"]
+    before = events_path.read_bytes()
+    events = len(before.splitlines())
+    warnings = first.stderr.count(" | WARNING | FALLBACK ")
+    errors: list[str] = []
+    if events == 0 or warnings != events:
+        errors.append(f"exec_fallback_events: {events} events vs {warnings} stderr warnings")
+    second = _run_py(python, argv, sandbox_repo)
+    if second.returncode != 0 or f"FALLBACK reuse count={events}" not in second.stderr:
+        errors.append(f"exec_fallback_replay: expected 'FALLBACK reuse count={events}' ({second.stderr.strip()[-160:]})")
+    if events_path.read_bytes() != before:
+        errors.append("exec_fallback_replay: fallback.jsonl changed on replay")
+
+    page = pages.get(FALLBACK_PAGE)
+    recipes = [body for lang, body, _ in _fenced_blocks(page.read_text(encoding="utf-8"))
+               if lang == "bash" and "jq " in body] if page else []
+    if not recipes:
+        return [*errors, f"exec_jq_missing: no jq recipe block in {FALLBACK_PAGE}.md"]
+    if shutil.which("jq") is None:
+        return [*errors, "exec_jq_unavailable: install jq to run the documented recipes"]
+    for body in recipes:
+        script = f"set -euo pipefail\nwork_dir={shlex.quote(FALLBACK_SCENARIO_DIR)}\n{body}\n"
+        res = subprocess.run(["bash", "-c", script], cwd=sandbox_repo, capture_output=True, text=True)
+        if res.returncode != 0 or not res.stdout.strip():
+            errors.append(f"exec_jq_failed: {body.splitlines()[0][:80]} ({res.stderr.strip()[:160]})")
+    return errors
+
+
 def check_style(pages: dict[str, Path]) -> list[str]:
     errors: list[str] = []
     for path in pages.values():
@@ -364,6 +484,8 @@ def run_all(wiki_dir: Path, repo_dir: Path, python: str, *, sandbox_repo: Path |
     errors: list[str] = []
     errors.extend(check_links_and_reachability(wiki_dir, pages))
     errors.extend(check_source_links(wiki_dir, pages, repo_dir))
+    errors.extend(check_stale_paths(pages))
+    errors.extend(check_yaml_blocks(pages, repo_dir))
     errors.extend(check_style(pages))
     script_file = Path(__file__).resolve()
     extra = [script_file] if script_file.parent.parent == wiki_dir.resolve() else []
@@ -373,6 +495,7 @@ def run_all(wiki_dir: Path, repo_dir: Path, python: str, *, sandbox_repo: Path |
         errors.extend(check_urls(pages))
     if sandbox_repo is not None:
         errors.extend(check_exec_tiny(sandbox_repo, python))
+        errors.extend(check_exec_fallback(sandbox_repo, python, pages))
     return errors
 
 
@@ -386,6 +509,12 @@ def run_self_test(repo_dir: Path, python: str) -> list[str]:
         ("privacy_local_path", "/Users/example/secret", "privacy_local_path"),
         ("privacy_internal_id", "LTQE-999", "privacy_internal_id"),
         ("question_heading", "## 如何排查错误？", "question_heading"),
+        ("stale_config_dir", "```yaml\nregistry: config/families\n```", "stale_config_dir"),
+        ("stale_checks_dir", "运行 `checks/` 下脚本", "stale_checks_dir"),
+        ("source_link_kind", f"[dir]({BLOB_PREFIX}configs)", "source_link_kind"),
+        ("missing_repo_path_in_code", "```bash\npython -m pytest -q tests/test_not_real.py\n```", "missing_repo_path_in_code"),
+        ("yaml_drift", f"对应 [`configs/mock/tiny.yaml`]({BLOB_PREFIX}configs/mock/tiny.yaml)：\n\n```yaml\ncase: ghost\n```", "yaml_drift"),
+        ("privacy_tmp_path", "--out /tmp/lt_acc", "privacy_local_path"),
     ]
     with tempfile.TemporaryDirectory() as tmp:
         for name, snippet, expected_tag in cases:

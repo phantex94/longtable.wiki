@@ -6,6 +6,8 @@
 
 退出码：`0` 成功；`1` 运行、一致性或验收失败；`2` 配置非法或拒绝执行。
 
+输出通道：stdout 只输出 JSON 摘要（并写 `<work_dir>/runs/*.json`）；引擎 Loguru 日志只走 stderr。每个新提交的整组 alpha `FALLBACK` 产生一行 stderr `WARNING` 并追加到 `receipts.jsonl` 同目录的 `fallback.jsonl`（`pipeline` / `daily` / `backfill` 为 `<work_dir>/store/alpha/fallback.jsonl`）；重放只打一行 `FALLBACK reuse count=N`。详见 [Fallback 可观测性](User-Operations-and-Troubleshooting#场景-8fallback-可观测性stderr-warning-与-fallbackjsonl)。
+
 ## 13 个一级命令与 24 条调用路径
 
 | 一级命令 | 动作 / 子路径 | 路径数 | 必需 `-c` | 作用与关键参数 |
@@ -44,7 +46,7 @@
 | `ridge` (3) | `configs/ridge/tiny.yaml`、`configs/ridge/dev.yaml`、`configs/ridge/realistic.yaml` |
 | `sweep` (2) | `configs/sweep/tiny.yaml`、`configs/sweep/realistic.yaml` |
 
-`config/`（无 `s`）存放 Data Family 与实验参数 JSON：`config/lab.json`、`config/datasets.json`、`config/families/{analyst,aux,barra,ridge}/*.json`。
+同一 `configs/` 目录还存放 Data Family 与实验参数 JSON（不属于 25 份 CLI YAML）：`configs/lab.json`（日期契约与 `barra` / `ridge` / `benchmark` / `mock` 规模档）、`configs/datasets.json`（旧版逐源 shift、grain 与更新日程，`catalog`、`scale` 与造数器读取）、`configs/families/{analyst,aux,barra,ridge}/*.json`（Data Family 注册表，YAML 中以 `registry: configs/families` 引用）。
 
 ## 仅 Python 可用的能力
 
@@ -59,6 +61,7 @@ CLI 覆盖内置流程与诊断；以下场景直接调用 Python（核心入口
 | 扩展新模型 | `quant_engine.lifecycle.Lifecycle`、`Trainer`、`Predictor`、`run_full` / `run_incremental` / `run_sharded` | 接入 Ridge 之外的新模型，复用样本筛选、重训计划与 pin 隔离 |
 | 跨版本等价对照 | `python -m quant_engine.eval.access.parity --base-rev <rev> --work <dir>` | 开发者比较两个代码版本的 Barra/Ridge 输出与回执 |
 | 单案例验收 | `python -m quant_engine.acceptance --case core\|barra\|ridge\|access --profile tiny` | 调试单个验收子集（可加 `--out <dir>` 与 `--no-timings`） |
+| Fallback 审计事件 | `quant_engine.utils.fallback_logging`（`published` / `reused` / `operation` / `worker` / `gather` / `trigger`）与 `fallback.jsonl` | 引擎内部自动调用；自定义批跑沿用 `OutputStore.commit_batch`、`run_use_day`、`run_groups` / `run_groups_dask` 即自动获得告警、事件与重放汇总 |
 
 ## 能力成熟度一览
 
@@ -68,4 +71,4 @@ CLI 覆盖内置流程与诊断；以下场景直接调用 Python（核心入口
 | 合成数据基准与验收矩阵（tiny / dev / realistic） | **研究验证** | 61 项必选验收 ID 在研究容差门禁下通过，覆盖合成数据 |
 | 严格生产实盘发布（`bitwise_ok` 跨机证明、`max_fallback_depth`） | **生产未批准** | 保持 `NOT_APPROVED`，未接入生产数据 |
 
-> 主仓库根 `README.md` 仍保留早期“尚未实现”的过时表述，本 Wiki 以当前代码与 `quant_engine/registry.py` 为准。
+> 本 Wiki 与主仓库 `main` 同步；如有冲突，以代码、[`AGENTS.md`](https://github.com/phantex94/longtable/blob/main/AGENTS.md) 列出的规范优先级与 `quant_engine/registry.py` 为准。

@@ -40,7 +40,7 @@ Shared views 50  read-only=True
 
 关键指标语义（源码见 [`quant_engine/eval/alpha_check.py`](https://github.com/phantex94/longtable/blob/main/quant_engine/eval/alpha_check.py)）：
 - **PIT**：检查 130 个清单版本，剔除 28 条 `available_time > cutoff` 的晚到行。
-- **一致性**：分开报告研究容差 `parity` 与严格逐位 `bitwise`。任一目标日非 `FRESH` 或 `parity` 为假时退出码为 `1`。
+- **一致性**：分开报告研究容差 `parity` 与严格逐位 `bitwise`。任一目标日非 `FRESH`、任一 `parity` 为假或共享视图非只读时退出码为 `1`。
 - **质量**：`cover%` = 输出行数 / PIT 轴行数；`observed%` / `filled%` / `absent%` / `NaN%` 均以输出行数为分母。`sig_09` 的 3 个计算 `±inf` 已消毒为 `NaN`（`inf_sanitized=3`，`NaN%` 相应升至 `11.14`），其余 9 列保持正常。
 - **`raw_budget_mb`**：按 2 个日面板窗口、掩码、原始字段与解码键估算，超预算只提示、不改写配置。
 

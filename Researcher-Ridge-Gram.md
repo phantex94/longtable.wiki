@@ -12,7 +12,7 @@ LongTable 的 Ridge（[`quant_engine/models/ridge/kernel.py`](https://github.com
 | $y_t$ | $[n_t]$ | `ridge/label`（`sample_data_day = t`） | 仅训练通道可见；推理通道绝不读取 |
 | $w_t$ | $[n_t]$ | `ridge/weight`（`sample_data_day = t`） | 必须满足 $w_i > 0$ 且有限；任意负权重直接拒收 |
 
-**公共有效行掩码**（`daily_gram` 第 38 行）：
+**公共有效行掩码**（`daily_gram` 第 40 行）：
 
 $$M_t = \{i \mid \text{all\_finite}(X_{t,i}) \land \text{finite}(y_{t,i}) \land \text{finite}(w_{t,i}) \land w_{t,i} > 0\}$$
 

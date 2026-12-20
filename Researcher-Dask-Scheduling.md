@@ -31,14 +31,14 @@ $$\text{halo\_ratio} \approx \frac{T + S \cdot W}{T + W}$$
 
 ## 3. 调度、线程与内存硬规则
 
-以下规则同时写死在 `guide sizing`、[`chain.py`](https://github.com/phantex94/longtable/blob/main/quant_engine/chain.py) 和 [`utils/execution.py`](https://github.com/phantex94/longtable/blob/main/quant_engine/utils/execution.py)：
+以下规则写死在 `guide sizing`（[`eval/guide.py`](https://github.com/phantex94/longtable/blob/main/quant_engine/eval/guide.py)）与 [`utils/execution.py`](https://github.com/phantex94/longtable/blob/main/quant_engine/utils/execution.py) 的 `local_client`（[`chain.py`](https://github.com/phantex94/longtable/blob/main/quant_engine/chain.py) 的 Barra 因子簿回填经此启动进程集群）；含 Ridge 的组合链各车道使用 `dask.compute(scheduler=run.scheduler)`，随附 YAML 为 `threads`：
 
 | 参数 | 规则 | 原因 |
 |---|---|---|
 | 任务数 | 始终保持 `tasks == P` | 最小化跨进程调度与 halo 放大 |
-| Worker 进程数上限 | $P \le \min(\text{cores},\ \max(1,\ \lfloor \text{RAM\_GB} / 2.0 \rfloor))$ | 每个 worker 预留 2.0 GB（`B5_heavy` 实测单 worker 峰值约 1.96 GB） |
+| Worker 进程数上限 | $P \le \min(\text{cores},\ \max(1,\ \lfloor \text{RAM\_GB} / 2.0 \rfloor))$ | 每个 worker 预留 2.0 GB（TC-B5 `B5_heavy` 实测单 worker 峰值约 1.96 GB，见 [TC-B1..B6 实测](Researcher-TC-B1-B6-Benchmarks)） |
 | 进程模式 | `processes=True`、`threads_per_worker=1` | 规避 GIL 与共享可变状态竞争 |
-| 底层线程钉死 | `OMP_NUM_THREADS=1`、`OPENBLAS_NUM_THREADS=1`、`MKL_NUM_THREADS=1`、`POLARS_MAX_THREADS=1` | 防止多进程 × 多线程过度订阅 |
+| 底层线程钉死 | `utils.environment.blas_env(1)`：`OPENBLAS_NUM_THREADS`、`OMP_NUM_THREADS`、`MKL_NUM_THREADS`、`VECLIB_MAXIMUM_THREADS`、`POLARS_MAX_THREADS`、`NUMEXPR_NUM_THREADS` 均为 `1` | 防止多进程 × 多线程过度订阅 |
 | 缓存预算 | `raw_budget_mb = max(256, ceil(2 * W * N * C * 8 / 1e6 * 1.35))` | 低于单窗口工作集将触发 Ring 颠簸（TC-B4 在 64 MB 下出现 820k 次淘汰、慢 4×） |
 | 清理动作 | 任务结束必须调用 `release_engine(eng)` | 清空四级 Ring 与滚动面板，断开 `Engine <-> Planner` 循环引用 |
 
@@ -55,7 +55,7 @@ $$\text{halo\_ratio} \approx \frac{T + S \cdot W}{T + W}$$
 | 能力 | CLI 入口 | Python 入口 |
 |---|---|---|
 | 组合链单日增量（单进程） | `python -m quant_engine daily -c configs/pipeline/tiny.yaml --date 2020-01-10` | `chain.daily(cfg, day)` |
-| 组合链连续区间回填（Dask） | `python -m quant_engine backfill -c configs/pipeline/tiny.yaml --start 2020-01-02 --end 2020-01-09` | `chain.backfill(cfg, start, end)` / `lifecycle.run_backfill(...)` |
+| 组合链连续区间回填（Dask） | `python -m quant_engine backfill -c configs/pipeline/tiny.yaml --start 2020-01-02 --end 2020-01-09` | `chain.backfill(cfg, start, end)` / `lifecycle.run_backfill(...)`（Ridge 车道 `scheduler` 取自 `run.scheduler`） |
 | 任意自选因子集合短窗并发 | 无直接 CLI | `quant_engine.utils.execution.run_groups_dask(client, engine_factory, groups, days, chunks=P, read_mode="shared_day")` |
 | Barra 因子簿单日多组并行 | 无直接 CLI（通过 `benchmark` 评测） | `quant_engine.book.update_dask(client, book, store, day, chunks=P)` |
 | 并行参数与内存预算计算 | `python -m quant_engine guide sizing --tickers 5000 --days 300 --backdays 120 --alphas 1 --kernel-ms 80 --ram-gb 32` | `quant_engine.eval.guide.sizing_guide(...)` |

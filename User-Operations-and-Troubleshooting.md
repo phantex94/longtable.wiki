@@ -1,6 +1,6 @@
 # User 2：单案例调用、排查与验收
 
-本页继续按“目标结果 → 完整 YAML → 关键字段 → CLI → 实际输出 → 取用方式”覆盖其余全部命令。安装与组合链见 [端到端调用场景](User-Quickstart)，25 份 YAML 逐项差异见 [25 份 YAML 配置逐份说明](User-YAML-Configs)，全量 24 条路径见 [CLI 全量操作地图](User-CLI-Operations-Map)。
+本页继续按“目标结果 → 完整 YAML → 关键字段 → CLI → 实际输出 → 取用方式”覆盖其余全部命令。下文出现的 `data/…`、`results/…` 均为运行时产物，已被主仓库 `.gitignore` 忽略、可随时重建（`results/` 下只跟踪 `REPORT.md` 与 `DECISIONS.md`）。安装与组合链见 [端到端调用场景](User-Quickstart)，25 份 YAML 逐项差异见 [25 份 YAML 配置逐份说明](User-YAML-Configs)，全量 24 条路径见 [CLI 全量操作地图](User-CLI-Operations-Map)。
 
 ## 场景 2：Barra 残差化（`residualize → dump` vs `evaluate`）
 
@@ -77,7 +77,7 @@ case: ridge
 fixture: data/ridge_tiny_base
 out: data/runs/ridge_tiny
 inputs:
-  registry: config/families
+  registry: configs/families
   pv: ridge/raw/pv
   alt: ridge/raw/alt
   label: ridge/label
@@ -210,7 +210,7 @@ alpha:
     median: {how: median, field: eps}
     dispersion: {how: dispersion, field: eps}
     latest: {how: latest, field: eps}
-    trimmed_fy1: {how: "custom:quant_engine.multivalue.alphas:trimmed_mean", field: eps, fiscal: fy1}
+    trimmed_fy1: {how: "custom:quant_engine.operators.multivalue.alphas:trimmed_mean", field: eps, fiscal: fy1}
     target_mean: {how: mean, field: price_target}
 run:
   mode: full
@@ -290,6 +290,86 @@ python -m quant_engine benchmark -c configs/benchmark/tiny.yaml
 
 输出写入配置指定的 `out_dir/`（`results/s4/tiny/daily_latency.csv` 等）。
 
+## 场景 8：Fallback 可观测性（stderr `WARNING` 与 `fallback.jsonl`）
+
+实现位于 [`quant_engine/utils/fallback_logging.py`](https://github.com/phantex94/longtable/blob/main/quant_engine/utils/fallback_logging.py)，依赖 `loguru>=0.7,<0.9`（已列入 [`requirements-dev.txt`](https://github.com/phantex94/longtable/blob/main/requirements-dev.txt)）。每个**新提交**的整组 alpha `FALLBACK` 同时写出两份记录；CLI stdout 仍只输出 JSON，日志全部走 stderr：
+
+| 通道 | 何时写 | 内容与位置 |
+|---|---|---|
+| stderr `WARNING` | 每个新提交的 `FALLBACK` 回执一行 | `FALLBACK output_group=… requested_di=… resolved_di=… fallback_depth=… fallback_reason=… snapshot=… commit_seq=… [model_ref=…] origin_data_day=… source=<dataset>@<failed_file_day>(<reason>) parent=<group>(<status>)` |
+| `fallback.jsonl` | 同上，每个新 `FALLBACK` 追加一行 UTF-8 JSON | 与该 store 的 `receipts.jsonl` 同目录；`pipeline` / `daily` / `backfill` 为 `<work_dir>/store/alpha/fallback.jsonl` |
+| stderr `INFO` | 重放时每次操作一行（仅 N > 0 时） | `FALLBACK reuse count=N`（N 为去重后复用的已提交 `FALLBACK` 输出数，不含本次新提交）；**不**追加 `fallback.jsonl` |
+
+规划阶段与稀疏源（`grain: sparse_event`）的正常 as-of 结转不产生任何日志。
+
+### 复现：tiny `timing` 场景
+
+复制 [`configs/pipeline/tiny.yaml`](https://github.com/phantex94/longtable/blob/main/configs/pipeline/tiny.yaml)，改 `scenario: timing` 与新的 `work_dir`（例如 `data/pipeline/timing`），对同一份 YAML 连跑两次：
+
+```bash
+python -m quant_engine pipeline -c <timing.yaml> 2> run1.err
+python -m quant_engine pipeline -c <timing.yaml> 2> run2.err
+grep -c ' | WARNING | FALLBACK ' run1.err
+```
+
+实测：首跑 stdout `status_counts` 含 `book:FALLBACK: 6`、`l1:FALLBACK: 3`、`l2:FALLBACK: 3`；`run1.err` 有 12 行 `WARNING`，`fallback.jsonl` 12 行（`missing_partition` 6、`not_available_at_cutoff` 3、`model_not_ready` 2、`parent_degraded` 1）。重跑 `run2.err` 只有一行 `FALLBACK reuse count=12`，`fallback.jsonl` 与 `receipts.jsonl` 字节不变。首跑其中一行 `WARNING`：
+
+```text
+<time> | WARNING | FALLBACK output_group=l1_pv requested_di=2020-01-06 resolved_di=2020-01-03 fallback_depth=1 fallback_reason=missing_partition snapshot=tiny-timing-16d-barra2x3-tiny-ridge commit_seq=12 origin_data_day=2020-01-02 source=ridge/raw/pv@2020-01-03(missing_partition)
+```
+
+### 事件字段：请求日触发原因 vs 被沿用的输出
+
+| 字段 | 描述对象 | 含义 |
+|---|---|---|
+| `output_group`、`requested_di`、`snapshot`、`commit_seq` | 回执键 | 与同目录 `receipts.jsonl` 中对应回执一致，用于关联 |
+| `trigger.sources[]` | 请求日 | 未就绪的原始源：`dataset`、`file_days`、`failed_file_day`（已知时为首个失败文件日）、`reason` |
+| `trigger.parents[]` | 请求日 | 非 `FRESH` 的父组：`output_group`、`status`、`reason` |
+| `trigger.model` | 请求日 | 仅 `model_not_ready`（尚无生效 pin）时出现 |
+| `trigger: null` | — | 无计划的直接 store 写入；stderr 显示 `trigger=unknown` |
+| `resolved_di`、`fallback_depth`、`origin_data_day` | 被沿用的输出 | 实际沿用的合法日、回退深度与其数据日 |
+| `source_file_days`、`source_snapshots`、`parents` | 被沿用的输出 | 被沿用日实际读取的文件日、快照与父回执 |
+| `model_ref` | 被沿用的输出 | 被沿用日所用模型 pin（如 `expanding_lam1:2020-01-07`） |
+| `fallback_reason`、`timestamp` | 回执 / 发布 | 回退原因；UTC 发布时间 |
+
+判读示例：`l1_pv` 在 `requested_di=2020-01-06` 因 `ridge/raw/pv` 文件日 `2020-01-03` 缺失（`trigger.sources[0].failed_file_day`）而回退；被沿用的输出来自 `resolved_di=2020-01-03`，其输入文件日为 `2020-01-02`（`source_file_days`）。
+
+### `jq` 查询配方
+
+以下配方已在 tiny `timing` 场景逐条实跑；`work_dir` 取 YAML 中的 `work_dir`：
+
+```bash
+events="$work_dir/store/alpha/fallback.jsonl"
+receipts="$work_dir/store/alpha/receipts.jsonl"
+
+# 某请求日受影响的输出组、原因与沿用日
+jq -c 'select(.requested_di == "2020-01-09") | [.output_group,.fallback_reason,.resolved_di]' "$events"
+
+# 单个输出组的历史：请求日触发原因 vs 被沿用输入的文件日
+jq -c 'select(.output_group == "l1_pv") | [.requested_di,.trigger,.source_file_days]' "$events"
+
+# 按回退原因计数
+jq -r '.fallback_reason' "$events" | sort | uniq -c
+
+# 沿用模型 pin 的回退
+jq -c 'select(.model_ref != null) | [.output_group,.requested_di,.fallback_reason,.model_ref]' "$events"
+
+# 通过 commit_seq 关联回执
+jq -c --slurpfile ev "$events" '.commit_seq as $s | select(any($ev[]; .commit_seq == $s)) | [.commit_seq,.output_group,.status,.use_day,.resolved_di,.row_count]' "$receipts"
+
+# 审计缺口：有 FALLBACK 回执却无事件行（正常为空）
+jq -c --slurpfile ev "$events" 'select(.kind == "alpha" and .status == "FALLBACK") | .commit_seq as $s | select(all($ev[]; .commit_seq != $s)) | [.commit_seq,.output_group,.requested_di]' "$receipts"
+```
+
+tiny `timing` 实测：第一条输出 `book_0000`、`book_0001`、`l1_pv`（`not_available_at_cutoff`，沿用 `2020-01-08`）与 `l2_expanding_lam1`（`parent_degraded`）；`commit_seq` 关联返回 12 条 `FALLBACK` 回执；审计缺口配方输出为空。
+
+### 权威性与缺口
+
+- `receipts.jsonl` 是唯一的提交可见性来源。`fallback.jsonl` 是审计旁路：`OutputStore.commit_batch` 在回执已 durable 落盘、仍持 store 锁时追加。
+- 两次写之间崩溃，或追加失败（stderr `ERROR`：`fallback.jsonl append failed for <key> in <root>: …`）会留下缺口；重放只打印 `reuse` 汇总，**不会**补写事件。用上面的“审计缺口”配方定位。
+- 私有 Loguru logger 使用独立 `Core`，不改动、不复制应用自己的 Loguru sink。
+- 回归测试：`python -m pytest -q tests/test_cli.py -k timing_fallback` 与 [`tests/core/test_fallback_log.py`](https://github.com/phantex94/longtable/blob/main/tests/core/test_fallback_log.py)。
+
 ## 故障状态速查
 
 | 现象 / 状态 | 直接原因 | 处置 |
@@ -297,7 +377,7 @@ python -m quant_engine benchmark -c configs/benchmark/tiny.yaml
 | 退出码 `2`，报字段错误 | YAML 缺键、错键或类型错误 | 按 stderr 的文件名与点分字段名修正后重跑 `--dry-run` |
 | 退出码 `2`，报 `no .quant_engine_owned` | 目标目录非空且非引擎创建（[`owned.py`](https://github.com/phantex94/longtable/blob/main/quant_engine/owned.py)） | 改用新目录或空目录 |
 | `CONTENT_CONFLICT` | 复用旧 store 时参数、策略、父版本或快照不一致 | 指定新的输出目录 |
-| `FALLBACK` | 必需输入缺失/晚到/未提交，或 Ridge 尚无生效 pin（`model_not_ready`） | 读回执 `requested_di`、`resolved_di`、`fallback_depth`、`fallback_reason`、`model_ref` |
+| `FALLBACK` | 必需输入缺失/晚到/未提交，或 Ridge 尚无生效 pin（`model_not_ready`） | 看 stderr `WARNING` 或 `fallback.jsonl` 的 `trigger`；回执字段 `requested_di`、`resolved_di`、`fallback_depth`、`fallback_reason`、`model_ref`（见 [场景 8](#场景-8fallback-可观测性stderr-warning-与-fallbackjsonl)） |
 | `UNAVAILABLE` | 无可用前驱日（常见于首日或 warmup 期） | 检查是否位于区间起点或前日 `QUARANTINED` |
 | `QUARANTINED` | 重复键、原始分片 `±inf`、负权重、算子数值拒绝 | 读回执 `diagnostics`（原始 `±inf` 含 `inf_columns`、`inf_by_column`） |
 | `EXCLUDED` | 训练样本标签未成熟或 L1 特征日降级 | 等待后续交易日重训自动重试 |
@@ -314,7 +394,7 @@ python -m quant_engine acceptance -c configs/acceptance/tiny.yaml
 单案例验收（写入独立目录，不覆盖仓库根 `results/REPORT.md`）：
 
 ```bash
-python -m quant_engine.acceptance --case ridge --profile tiny --out /tmp/lt_acc_ridge
+python -m quant_engine.acceptance --case ridge --profile tiny --out data/acceptance/ridge_tiny
 ```
 
-> **验证范围（全站仅在此说明一次）**：本 Wiki 的 CLI、示例与基准数据均来自合成数据（`tiny` / `dev` / `realistic`），并在隔离临时副本以 Python 3.12 及 `requirements-dev.txt` 复核。历史基线 61 项必选验收在研究容差门禁（`parity_ok`）下通过；严格生产门禁（跨机/多线程 `bitwise_ok` 证明与 `max_fallback_depth` 策略）保持 `NOT_APPROVED`，未接入生产数据。
+> **验证范围（全站仅在此说明一次）**：本 Wiki 的 CLI、示例与基准数据均来自合成数据（`tiny` / `dev` / `realistic`），并在隔离临时副本以 `requirements-dev.txt`（Python 3.11+）复核。历史基线 61 项必选验收在研究容差门禁（`parity_ok`）下通过；严格生产门禁（跨机/多线程 `bitwise_ok` 证明与 `max_fallback_depth` 策略）保持 `NOT_APPROVED`，未接入生产数据。

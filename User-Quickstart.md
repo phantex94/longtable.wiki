@@ -5,7 +5,7 @@
 
 ## 场景 0：安装环境与只读索引
 
-依赖 Python 3.11+ 和主仓库 [`requirements-dev.txt`](https://github.com/phantex94/longtable/blob/main/requirements-dev.txt)：
+依赖 Python 3.11+ 和主仓库 [`requirements-dev.txt`](https://github.com/phantex94/longtable/blob/main/requirements-dev.txt)（NumPy、SciPy、Polars、Dask、pyarrow、PyYAML、`loguru>=0.7,<0.9`）：
 
 ```bash
 uv venv .venv --python 3.12
@@ -113,7 +113,7 @@ python -m quant_engine pipeline -c configs/pipeline/tiny.yaml
 |---|---:|---|
 | `full` | 135.4 | 完全一致 |
 | `incremental` | 188.8 | 完全一致 |
-| `sharded`（`topology: shuffled`） | 252.4 | 完全一致 |
+| `sharded`（`pipeline` 忽略 `run.topology`） | 252.4 | 完全一致 |
 
 ### 1B. 单日增量更新（`daily`）
 
@@ -160,6 +160,7 @@ python -m quant_engine backfill -c configs/pipeline/tiny.yaml --start 2020-01-02
 - 提交回执：`data/pipeline/tiny/store/alpha/receipts.jsonl`
 - Ridge 模型与统计：`data/pipeline/tiny/store/ridge/`
 - 运行记录：`data/pipeline/tiny/runs/{pipeline,daily,backfill}-*.json`
+- Fallback 审计事件：`data/pipeline/tiny/store/alpha/fallback.jsonl`（与 `receipts.jsonl` 同目录；仅在有新 `FALLBACK` 提交时创建，`scenario: base` 下不出现）
 
 ```python
 import json
@@ -179,3 +180,15 @@ latest = sorted(Path("data/pipeline/tiny/runs").glob("daily-*.json"))[-1]
 payload = json.loads(latest.read_text())
 print(payload["argv"], payload["summary"]["status_counts"])
 ```
+
+### 1E. Fallback 告警与审计事件
+
+`pipeline`、`daily`、`backfill` 每**新提交**一个整组 alpha `FALLBACK`，就在 stderr 打一行 Loguru `WARNING`，并向 `<work_dir>/store/alpha/fallback.jsonl` 追加一行 JSON；stdout 仍是上面的 JSON 摘要。对同一 store 重放（如重跑 `pipeline`）只在 stderr 打一行 `FALLBACK reuse count=N`（N > 0 时），不追加事件。`scenario: base` 没有回退，因此无告警；把 `scenario` 改为 `timing` 并换新 `work_dir` 即可复现 12 条回退：
+
+```bash
+python -m quant_engine pipeline -c <timing.yaml> 2> run.err
+grep ' | WARNING | FALLBACK ' run.err | head -3
+jq -c '[.output_group,.requested_di,.fallback_reason,.resolved_di]' data/pipeline/timing/store/alpha/fallback.jsonl | head -3
+```
+
+`receipts.jsonl` 仍是唯一权威：事件文件可能因崩溃或写入错误缺行，重放不补写。字段判读（`trigger` vs `resolved_di` / `source_file_days` / `model_ref`）、`commit_seq` 关联与完整 `jq` 配方见 [Fallback 可观测性](User-Operations-and-Troubleshooting#场景-8fallback-可观测性stderr-warning-与-fallbackjsonl)。

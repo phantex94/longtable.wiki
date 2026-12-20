@@ -20,7 +20,7 @@ TC-B1..B6 是面向真实滚动窗口与多输出研究场景的端到端基准�
 
 | 用例 | 业务用途 | 早期（M1）核心瓶颈 | 关键优化（至 M5） |
 |---|---|---|---|
-| **TC-B1** (`1×1`) | 单个 5 源滚动窗口因子全周期基线 | `DataAccess._asof` 每日对 96k 条稀疏事件重复排序 120 次（占 353.4 ms/day 中的 254.2 ms，即 72%） | 预构建并缓存稀疏 as-of 索引；引入 `RollingDailyPanel` 连续步进单行 gather |
+| **TC-B1** (`1×1`) | 单个 5 源滚动窗口因子全周期基线 | `_asof`（`quant_engine/access/context.py`）每日对 96k 条稀疏事件重复排序 120 次（占 353.4 ms/day 中的 254.2 ms，即 72%） | 预构建并缓存稀疏 as-of 索引；引入 `RollingDailyPanel` 连续步进单行 gather |
 | **TC-B2** (`10×1` / `50×1`) | 同日多因子线性扩展（共享读取） | 每因子重复执行 `gather`（1,217 ms/d）与 `align`（1,241 ms/d），50 因子达 922.9 s | `shared_day` 融合轴 + `RollingDailyPanel` 共享只读切片，消除重复 gather 与对齐拷贝 |
 | **TC-B3** (`1×10` loop / vec) | 10 个相关变体合并为单次多输出 Alpha | 朴素向量化面板拼接额外拷贝约 67 MB/日，RSS 偏高（6,944 MiB） | 提供 `with_values`、`last()` 与 `xs_*` 零多余拷贝路径，独立复测峰值 RSS 降 47.4% |
 | **TC-B4** (`1×10` stress) | 紧内存（64 MiB）+ 修订 + 晚到行 + 除零 `±inf` 压力 | Ring 颠簸（2.46M 淘汰、495.8× halo）；单列 `±inf` 导致整组 10 列被 `QUARANTINED` | 改进预算淘汰与日缓存释放；计算侧 `±inf` 消毒为 `NaN` 并记录 `inf_sanitized`，健康兄弟列保持 `FRESH` |

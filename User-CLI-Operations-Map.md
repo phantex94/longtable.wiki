@@ -28,18 +28,20 @@
 | 10 | `ridge fit` | 运行 Ridge L1 + `J_t` + 拟合发布 pin | `-c` | `configs/ridge/*.yaml`（`case: ridge`） | 自动造数（若缺）→ `run_l1` → `run_fits` → `out/alpha/`（L1）与 `out/ridge/`（统计/checkpoint/model/pin/attempt） | `OutputStore(out/ridge)` |
 | 11 | `ridge infer` | 仅凭生效 pin 执行 L2 预测与 L3 组合 | `-c` | `configs/ridge/*.yaml`（须先执行 `ridge fit`） | 读 `fit_attempt`/`pin`/`model` → 写 `out/alpha/`（`l2_<series>`、`l3_combo`），不读标签/权重/Gram | `OutputStore(out/alpha)` |
 | 12 | `ridge run` | 按 `run.mode` 一次性执行 L1 + fit + infer | `-c` | `configs/ridge/*.yaml` | `full` / `incremental` / `sharded` 跑完全程 → `out/alpha/` 与 `out/ridge/` | 同上 |
-| 13 | `pipeline` | 按 `run.mode` 运行 Barra + Ridge 组合链全量 | `-c` | `configs/pipeline/*.yaml`（`case: pipeline`） | 建/合并夹具 → 装配同 DAG → 跑 `full`/`incremental`/`sharded` → `work_dir/store/{alpha,ridge}/` | `OutputStore(work_dir/store/alpha)` |
-| 14 | `daily` | 组合链单日增量更新（单进程 `shared_day`） | `-c`、`--date YYYY-MM-DD`（必填） | `configs/pipeline/*.yaml` | 校验日期 ∈ `use_days` → 跑当日 L1 → fit 判断 → L2/L3 → 更新 `work_dir/store/` | 读取 stdout `stages_ms` / `status_counts` 与 `runs/daily-*.json` |
-| 15 | `backfill` | 组合链日期区间并行回填 | `-c`、`--start D`、`--end D`（可选，默认全区间） | `configs/pipeline/*.yaml` | 按 `run.topology`（默认 `contiguous`）开 Dask → 并发 L1 → 串行 fit → 并发 L2/L3 → `work_dir/store/` | 读取 `status_counts` 与 `OutputStore` |
+| 13 | `pipeline` | 按 `run.mode` 运行 Barra + Ridge 组合链全量 | `-c` | `configs/pipeline/*.yaml`（`case: pipeline`） | 建/合并夹具 → 装配同 DAG → 跑 `full`/`incremental`/`sharded` → `work_dir/store/{alpha,ridge}/`（新 `FALLBACK` 追加 `work_dir/store/alpha/fallback.jsonl`） | `OutputStore(work_dir/store/alpha)` |
+| 14 | `daily` | 组合链单日增量更新（单进程，按 YAML `read_mode`，内置为 `shared_day`） | `-c`、`--date YYYY-MM-DD`（必填） | `configs/pipeline/*.yaml` | 校验日期 ∈ `use_days` → 跑当日 L1 → fit 判断 → L2/L3 → 更新 `work_dir/store/`（新 `FALLBACK` 追加 `store/alpha/fallback.jsonl`） | 读取 stdout `stages_ms` / `status_counts` 与 `runs/daily-*.json` |
+| 15 | `backfill` | 组合链日期区间并行回填 | `-c`、`--start D`、`--end D`（可选，默认全区间） | `configs/pipeline/*.yaml` | 按 `run.topology`（默认 `contiguous`）开 Dask → 并发 L1 → 串行 fit → 并发 L2/L3 → `work_dir/store/`（新 `FALLBACK` 追加 `store/alpha/fallback.jsonl`） | 读取 `status_counts` 与 `OutputStore` |
 | 16 | `benchmark` | 测量单日延迟、Dask 扩展与回填曲线 | `-c` | `configs/benchmark/*.yaml`（`case: benchmark`） | 准备多布局夹具 → 预热/重复计时 → 写 `out_dir/`（`daily_latency.csv` 等） | `polars.read_csv` |
 | 17 | `sweep` | Ridge 不同 `K` 下单进程 vs Dask 线程/进程扫描 | `-c` | `configs/sweep/*.yaml`（`case: sweep`） | 逐 `K` 建夹具并跑矩阵 → 核对语义/容差/逐位一致性 → 写 `out_dir/` | 读取 stdout `crossover` 与 `out_dir/` |
 | 18 | `acceptance` | 执行全部必选验收套件并汇总 `results/` | `-c` | `configs/acceptance/*.yaml`（`case: acceptance`） | 依配置调 core/barra/ridge/chain/benchmark/access/sweep/multivalue → 写 `results/{correctness.csv,timings.csv,run_manifest.json,REPORT.md}` | 查看退出码与 `results/REPORT.md` |
-| 19 | `access grid` | LT-003 A13 多维规模网格基准 | `-c` | `configs/access/grid*.yaml`（无 `case:`） | 按预算由小到大跑 `grid` × `routes` → 写 `out_dir/scale_grid.csv` | `polars.read_csv` |
-| 20 | `access workload` | Issue #5 滚动窗口与多输出基准（TC-B1..B6） | `-c` | `configs/access/workload_*.yaml`（`case: access_workload`） | 建 5 源夹具 → 跑 `cases[]` → 写 `work_dir/workload_metrics.csv`、`workload_summary.json` | `polars.read_csv` / `json.loads` |
+| 19 | `access grid` | LT-003 A13 多维规模网格基准 | `-c` | `configs/access/grid_smoke.yaml`、`configs/access/grid.yaml`（无 `case:`） | 按预算由小到大跑 `grid` × `routes` → 写 `out_dir/scale_grid.csv` | `polars.read_csv` |
+| 20 | `access workload` | Issue #5 滚动窗口与多输出基准（TC-B1..B6） | `-c` | `configs/access/workload_tiny.yaml`、`configs/access/workload_realistic.yaml`（`case: access_workload`） | 建 5 源夹具 → 跑 `cases[]` → 写 `work_dir/workload_metrics.csv`、`workload_summary.json` | `polars.read_csv` / `json.loads` |
 | 21 | `multivalue prepare` | 生成/复用 TC04 分析师 EPS 多值夹具 | `-c` | `configs/multivalue/*.yaml`（`case: multivalue`） | 调 `mock/tc04.py`（核对规格不匹配时分配兄弟快照）→ `fixture/` | 供 `run`/`daily`/`latency` 使用 |
 | 22 | `multivalue run` | 按 `run.mode` 跑四组（`mv_active`/`mv_direct`/`mv_agg`/`mv_spread`） | `-c` | `configs/multivalue/*.yaml` | 准备夹具 → 全量/增量/分片跑四组 → `work_dir/store/` | `OutputStore(work_dir/store)` |
 | 23 | `multivalue daily` | 更新 TC04 单个使用日 | `-c`、`--date YYYY-MM-DD`（必填） | `configs/multivalue/*.yaml` | 增量更新指定日四组 → 更新 `work_dir/store/` | 读 stdout `active_rows` / `bytes_read` / `statuses` |
 | 24 | `multivalue latency` | 测量 TC04 单日更新（进程内 + 新解释器）延迟 | `-c`（须含 `latency:` 块） | `configs/multivalue/*.yaml` | 建 `history_days` 基础 store → 计 `days` 延迟 → `out_dir/daily_latency.csv` | `polars.read_csv` |
+
+凡写 `OutputStore` 的命令（`barra residualize`、`ridge fit/infer/run`、`pipeline`、`daily`、`backfill`、`multivalue run/daily`、`alpha check` 等），每新提交一个整组 alpha `FALLBACK` 就在 stderr 打一行 `WARNING`，并在该 store 的 `receipts.jsonl` 同目录追加 `fallback.jsonl`；重放只打一行 `FALLBACK reuse count=N`。stdout 始终是 JSON。见 [Fallback 可观测性](User-Operations-and-Troubleshooting#场景-8fallback-可观测性stderr-warning-与-fallbackjsonl)。
 
 ## 3. 双向反查索引
 
@@ -71,4 +73,4 @@
 | 验证多值记录（分析师 EPS）全链 | `multivalue prepare` → `run` → `daily --date` + `configs/multivalue/tiny.yaml` | 测单日延迟用 `multivalue latency` |
 | 测不同访问路由 / 5 源基准 | `access grid`（`grid_smoke.yaml`） / `access workload`（`workload_tiny.yaml`） | 两类 YAML 结构不同，不可混用 |
 | 测单日延迟 / Ridge K 维度并发拐点 | `benchmark -c configs/benchmark/tiny.yaml` / `sweep -c configs/sweep/tiny.yaml` | — |
-| 执行全部 61 项必选验收 | `acceptance -c configs/acceptance/tiny.yaml` | 单案例调试：`python -m quant_engine.acceptance --case ridge --profile tiny --out /tmp/lt_acc` |
+| 执行全部 61 项必选验收 | `acceptance -c configs/acceptance/tiny.yaml` | 单案例调试：`python -m quant_engine.acceptance --case ridge --profile tiny --out data/acceptance/ridge_tiny` |

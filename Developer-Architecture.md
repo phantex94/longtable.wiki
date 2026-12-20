@@ -1,6 +1,6 @@
 # Developer 1：架构、四层依赖与同日数据流
 
-LongTable Quant Engine 基于纯 Python（NumPy、SciPy、Polars、Dask、pyarrow、PyYAML）实现日频长表量化研究链：**每日 Parquet → PIT 与对齐 → Fast Kernel → Dask → Parquet**。
+LongTable Quant Engine 基于纯 Python（NumPy、SciPy、Polars、Dask、pyarrow、PyYAML、Loguru）实现日频长表量化研究链：**每日 Parquet → PIT 与对齐 → Fast Kernel → Dask → Parquet**。
 
 本页定义仓库目录分工、四层包依赖、同日 `L1 → L2 → L3` 执行流、PIT 三重门禁和内存 Ring Buffer。常用命令的函数级启动链路见 [核心功能启动链路](Developer-Call-Chains)。
 
@@ -8,14 +8,16 @@ LongTable Quant Engine 基于纯 Python（NumPy、SciPy、Polars、Dask、pyarro
 
 | 工作范围 | 目录 / 文件 | 职责 |
 |---|---|---|
-| PIT 与数据访问 | [`quant_engine/temporal.py`](https://github.com/phantex94/longtable/blob/main/quant_engine/temporal.py)、[`catalog.py`](https://github.com/phantex94/longtable/blob/main/quant_engine/catalog.py)、[`planner.py`](https://github.com/phantex94/longtable/blob/main/quant_engine/planner.py)、[`quant_engine/access/`](https://github.com/phantex94/longtable/blob/main/quant_engine/access) | 交易日历、可用时间、已提交清单三重过滤，对齐、缓存与滚动日面板 |
+| PIT 与数据访问 | [`quant_engine/temporal.py`](https://github.com/phantex94/longtable/blob/main/quant_engine/temporal.py)、[`catalog.py`](https://github.com/phantex94/longtable/blob/main/quant_engine/catalog.py)、[`planner.py`](https://github.com/phantex94/longtable/blob/main/quant_engine/planner.py)、[`quant_engine/access/`](https://github.com/phantex94/longtable/tree/main/quant_engine/access) | 交易日历、可用时间、已提交清单三重过滤，对齐、缓存与滚动日面板 |
 | 执行、提交与投影 | [`quant_engine/runtime.py`](https://github.com/phantex94/longtable/blob/main/quant_engine/runtime.py)、[`storage.py`](https://github.com/phantex94/longtable/blob/main/quant_engine/storage.py)、[`projection.py`](https://github.com/phantex94/longtable/blob/main/quant_engine/projection.py)、[`api.py`](https://github.com/phantex94/longtable/blob/main/quant_engine/api.py) | 运行算子、校验与原子提交分片和回执、投影 `[T, N, C]` 矩阵 |
-| 训练生命周期 | [`quant_engine/lifecycle/`](https://github.com/phantex94/longtable/blob/main/quant_engine/lifecycle) | 样本筛选、重训调度、候选模型与生效 pin 发布、推理隔离 |
-| 算子与模型 | [`quant_engine/operators/barra/`](https://github.com/phantex94/longtable/blob/main/quant_engine/operators/barra)、[`quant_engine/operators/multivalue/`](https://github.com/phantex94/longtable/blob/main/quant_engine/operators/multivalue)、[`quant_engine/models/ridge/`](https://github.com/phantex94/longtable/blob/main/quant_engine/models/ridge) | Barra 残差化、TC04 多值聚合、滚动/扩展加权 Ridge |
-| CLI、组装与评测 | [`quant_engine/cli.py`](https://github.com/phantex94/longtable/blob/main/quant_engine/cli.py)、[`registry.py`](https://github.com/phantex94/longtable/blob/main/quant_engine/registry.py)、[`chain.py`](https://github.com/phantex94/longtable/blob/main/quant_engine/chain.py)、[`book.py`](https://github.com/phantex94/longtable/blob/main/quant_engine/book.py)、[`quant_engine/eval/`](https://github.com/phantex94/longtable/blob/main/quant_engine/eval) | 命令解析与注册、YAML 校验、组合链组装、基准与验收 |
-| 因子示例 | [`alphas/`](https://github.com/phantex94/longtable/blob/main/alphas) | `Alpha` 子类 `.py` 与同名元数据 `.json` |
-| 数据定义与配置 | [`config/`](https://github.com/phantex94/longtable/blob/main/config)、[`configs/`](https://github.com/phantex94/longtable/blob/main/configs) | `config/` 存放 Data Family 与实验参数 JSON；`configs/` 存放 CLI 读取的 25 份 YAML |
-| 合成数据与验证 | [`mock/`](https://github.com/phantex94/longtable/blob/main/mock)、[`reference/`](https://github.com/phantex94/longtable/blob/main/reference)、[`checks/`](https://github.com/phantex94/longtable/blob/main/checks)、[`tests/`](https://github.com/phantex94/longtable/blob/main/tests)、[`acceptance/`](https://github.com/phantex94/longtable/blob/main/acceptance) | 造数器、独立数值参照、测试集、验收矩阵 |
+| Layer 0 共享工具 | [`quant_engine/utils/`](https://github.com/phantex94/longtable/tree/main/quant_engine/utils) | `execution`（`run_groups` / `run_groups_dask` / `local_client`）、`validation`、`config`、`tables`、`fixtures`、`environment`（`blas_env`）、`comparison`、`fallback_logging` |
+| 训练生命周期 | [`quant_engine/lifecycle/`](https://github.com/phantex94/longtable/tree/main/quant_engine/lifecycle) | 样本筛选、重训调度、候选模型与生效 pin 发布、推理隔离 |
+| 算子与模型 | [`quant_engine/operators/barra/`](https://github.com/phantex94/longtable/tree/main/quant_engine/operators/barra)、[`quant_engine/operators/multivalue/`](https://github.com/phantex94/longtable/tree/main/quant_engine/operators/multivalue)、[`quant_engine/models/ridge/`](https://github.com/phantex94/longtable/tree/main/quant_engine/models/ridge) | Barra 残差化、TC04 多值聚合、滚动/扩展加权 Ridge |
+| CLI、组装与评测 | [`quant_engine/cli.py`](https://github.com/phantex94/longtable/blob/main/quant_engine/cli.py)、[`registry.py`](https://github.com/phantex94/longtable/blob/main/quant_engine/registry.py)、[`chain.py`](https://github.com/phantex94/longtable/blob/main/quant_engine/chain.py)、[`book.py`](https://github.com/phantex94/longtable/blob/main/quant_engine/book.py)、[`quant_engine/eval/`](https://github.com/phantex94/longtable/tree/main/quant_engine/eval) | 命令解析与注册、YAML 校验、组合链组装、基准与验收 |
+| 因子示例 | [`alphas/`](https://github.com/phantex94/longtable/tree/main/alphas) | `Alpha` 子类 `.py` 与同名元数据 `.json` |
+| 数据定义与配置 | [`configs/`](https://github.com/phantex94/longtable/tree/main/configs) | 10 个子目录共 25 份 CLI YAML；`configs/families/` 为 Data Family JSON 注册表；`configs/lab.json`、`configs/datasets.json` 为实验参数与旧版逐源元数据 |
+| 合成数据与验证 | [`mock/`](https://github.com/phantex94/longtable/tree/main/mock)、[`reference/`](https://github.com/phantex94/longtable/tree/main/reference)、[`tests/`](https://github.com/phantex94/longtable/tree/main/tests)、[`acceptance/`](https://github.com/phantex94/longtable/tree/main/acceptance) | 造数器、独立数值参照 `reference/oracles.py`、全部 pytest（含造数器与 Parquet 检查 `tests/core/test_mock_generator.py`，按 `slow` 标记分快/全量）、验收矩阵 |
+| 规范与归档 | [`docs/`](https://github.com/phantex94/longtable/tree/main/docs)、[`docs/archive/references/`](https://github.com/phantex94/longtable/tree/main/docs/archive/references) | LT-001/002/003、TC01/TC02 与分层规则；`docs/archive/references/` 仅存离线历史数学契约，与现行规范冲突时以现行规范为准 |
 
 ## 四层包依赖
 
@@ -96,7 +98,7 @@ flowchart LR
 | 状态 | 触发条件 | 产出 |
 |---|---|---|
 | `FRESH` | 当前 `DI` 的必需输入均合法（允许已提交的 0 行空快照） | 正常计算结果 |
-| `FALLBACK` | 必需输入缺失/晚到/未提交，或模型 `model_not_ready` | 整组沿用前一合法日，保留 `requested_di`、`resolved_di`、`fallback_depth`、`fallback_reason`、`model_ref` |
+| `FALLBACK` | 必需输入缺失/晚到/未提交，或模型 `model_not_ready` | 整组沿用前一合法日，保留 `requested_di`、`resolved_di`、`fallback_depth`、`fallback_reason`、`model_ref`；新提交时另有 stderr `WARNING` 与 `fallback.jsonl` 事件 |
 | `UNAVAILABLE` | 不存在合法前驱日 | 无输出行 |
 | `QUARANTINED` | 重复键、原始分片含 `±inf`、负权重、算子数值拒绝 | 无输出行，诊断写入回执 |
 | `EXCLUDED` | 训练样本日不可用（标签未成熟或 L1 特征日降级） | 不参加该次训练 |
@@ -105,7 +107,7 @@ flowchart LR
 
 ## 访问层缓存与滚动日面板
 
-[`quant_engine/access/`](https://github.com/phantex94/longtable/blob/main/quant_engine/access) 在每个 `Engine` 内维护四级纯内存 Ring Buffer（不落盘）：
+[`quant_engine/access/`](https://github.com/phantex94/longtable/tree/main/quant_engine/access) 在每个 `Engine` 内维护四级纯内存 Ring Buffer（不落盘）：
 
 | Ring | 缓存键 | 消除的重复工作 |
 |---|---|---|
@@ -119,5 +121,20 @@ flowchart LR
 ## 核心提交规则
 
 - `OutputStore` 以 `receipts.jsonl` 作为唯一提交可见性来源，支持 `commit_batch` 单次 `fsync` 与按字节偏移 O(1) 追加的 `.receipts.idx`。
+- 每个新提交的 alpha `FALLBACK` 回执在落盘后触发 stderr `WARNING` 与同目录 `fallback.jsonl` 追加（见下节）；该文件不参与可见性判断。
 - 每日统计、候选模型、pin 与 Barra 路由表通过 `put_artifact` / `put_artifacts_batch` 按可读键提交。
 - 复用旧 store 时，算子参数、策略、父版本或输入快照任一项不匹配均抛 `CONTENT_CONFLICT`。
+
+## Fallback 可观测性（`utils/fallback_logging.py`）
+
+[`quant_engine/utils/fallback_logging.py`](https://github.com/phantex94/longtable/blob/main/quant_engine/utils/fallback_logging.py) 属 Layer 0，依赖 `loguru>=0.7,<0.9`。它使用独立 Loguru `Core` 的私有 logger，只写 stderr，不改动、不复制应用自己的 sink；CLI stdout 仍是纯 JSON。
+
+| 钩子 | 调用位置 | 行为 |
+|---|---|---|
+| `trigger(plan: DayPlan) -> dict` | `runtime.Engine._carry_output`（计划为 `FALLBACK` 时），结果随 `StagedOutput.fallback_trigger` 进入提交 | 汇总请求日原因：`sources[]`（`dataset`、`file_days`、`failed_file_day`、`reason`）、非 `FRESH` 的 `parents[]`、`model_not_ready` 时的 `model` |
+| `published(root, receipt, trigger)` | `OutputStore.commit_batch`：回执已 durable 写入 `receipts.jsonl`、仍持 store 锁之后 | 仅 `kind == "alpha"` 且 `status == FALLBACK`：一行 stderr `WARNING` + 向 `root/fallback.jsonl` 追加一行 UTF-8 JSON；追加失败只打 stderr `ERROR` |
+| `reused(root, receipt)` | `Engine.stage_group`、`Engine.run` 与 `OutputStore.commit_batch` 命中已提交的 `FALLBACK` 回执时 | 只计数，不写事件文件 |
+| `operation()` | `cli.execute`、`chain.run` / `chain.daily`、`runtime.run_use_day`、`OutputStore.commit_batch`、`utils/execution.run_groups`、`lifecycle/execution.py` 各入口（`run_l1`、`run_fits`、`run_infer`、`run_full`、`run_backfill` 等） | 最外层操作结束时打一行 `FALLBACK reuse count=N`（去重复用数减去本次新提交） |
+| `worker(fn)` / `gather(results)` | `utils/execution.run_groups_dask`、`book` 的 worker/block 任务、`lifecycle.run_backfill` 的 Dask 任务 | worker 侧私有计数随结果返回，driver 合并后再汇总，进程/线程调度下计数一致 |
+
+不变量：`receipts.jsonl` 是唯一可见性来源，`fallback.jsonl` 只是审计旁路，崩溃或写入错误可留下缺口且重放不补写；规划阶段与稀疏源正常 as-of 结转不打日志。事件字段、`commit_seq` 关联与 `jq` 配方见 [Fallback 可观测性](User-Operations-and-Troubleshooting#场景-8fallback-可观测性stderr-warning-与-fallbackjsonl)。

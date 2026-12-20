@@ -52,12 +52,12 @@ class MultiOutputExample(Alpha):
 - 生成示例夹具并转为 `AlphaSpec`：
 
 ```bash
-python mock/tc03.py --example --out /tmp/lt_example
+python mock/tc03.py --example --out data/lt_example
 ```
 
 ```python
 from quant_engine.access import FamilyRegistry, load_alpha
-spec = load_alpha("alphas/example_multi_output.json").spec(FamilyRegistry.load("/tmp/lt_example/families"))
+spec = load_alpha("alphas/example_multi_output.json").spec(FamilyRegistry.load("data/lt_example/families"))
 ```
 
 ## `ctx.align`：覆盖率、填充与样本政策
@@ -89,7 +89,7 @@ spec = load_alpha("alphas/example_multi_output.json").spec(FamilyRegistry.load("
 
 ## Data Family JSON 核心字段
 
-配置文件位于 `config/families/<group>/<name>.json`（对应家族名 `<group>/<name>`），完整规范见 [`quant_engine/access/README.md`](https://github.com/phantex94/longtable/blob/main/quant_engine/access/README.md)：
+配置文件位于 `configs/families/<group>/<name>.json`（对应家族名 `<group>/<name>`），完整规范见 [`quant_engine/access/README.md`](https://github.com/phantex94/longtable/blob/main/quant_engine/access/README.md)：
 
 | 字段 | 默认值 | 说明 |
 |---|---|---|
@@ -102,7 +102,7 @@ spec = load_alpha("alphas/example_multi_output.json").spec(FamilyRegistry.load("
 
 ## 多值家族与 TC04 聚合（`ctx.read_multi`）
 
-`grain: multi_value`（如 [`config/families/analyst/eps.json`](https://github.com/phantex94/longtable/blob/main/config/families/analyst/eps.json)）保存每标的每日 0..N 条记录：
+`grain: multi_value`（如 [`configs/families/analyst/eps.json`](https://github.com/phantex94/longtable/blob/main/configs/families/analyst/eps.json)）保存每标的每日 0..N 条记录：
 - 必须用 `ctx.read_multi("analyst/eps", fields, view="asof"|"history", staleness_days=...)`（`ctx.read` 会拒绝多值族）。
 - `asof` 按 `(instrument, record_key)` 保留截止时间前可见的最新 revision，剔除事件日超过 `staleness_days`（默认 90 天）的记录。
 - `MultiSeries` 提供 `.where_key(col, v)`、`.count()`、`.mean()`、`.median()`、`.dispersion()`、`.latest()`、`.apply(fn)` 聚合为标量 `AlignedSeries`。`count()` 覆盖全轴（0 为有效观测）。
