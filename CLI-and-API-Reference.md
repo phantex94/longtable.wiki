@@ -62,6 +62,7 @@ CLI 覆盖内置流程与诊断；以下场景直接调用 Python（核心入口
 | 跨版本等价对照 | `python -m quant_engine.eval.access.parity --base-rev <rev> --work <dir>` | 开发者比较两个代码版本的 Barra/Ridge 输出与回执 |
 | 单案例验收 | `python -m quant_engine.acceptance --case core\|barra\|ridge\|access --profile tiny` | 调试单个验收子集（可加 `--out <dir>` 与 `--no-timings`） |
 | Fallback 审计事件 | `quant_engine.utils.fallback_logging`（`published` / `reused` / `operation` / `worker` / `gather` / `trigger`）与 `fallback.jsonl` | 引擎内部自动调用；自定义批跑沿用 `OutputStore.commit_batch`、`run_use_day`、`run_groups` / `run_groups_dask` 即自动获得告警、事件与重放汇总 |
+| 特征分组元数据导出（对接 Endless） | `longtable.utils.dictionary.export_feature_groups`（导出 `feature_groups.json`，`schema_version=1`） | 只读从 `alpha_dictionary.json` 按 Alpha 组名或受控标签切面（`tag:<facet>`）与层级（`L1`/`L2`）导出确定性分组清单，供 Endless 可配置专家路由消费（LongTable 保持零 PyTorch 依赖） |
 
 ## 能力成熟度一览
 
